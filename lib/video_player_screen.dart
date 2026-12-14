@@ -1,7 +1,7 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:video_player/video_player.dart';
-import 'package:youtube_explode_dart/youtube_explode_dart.dart';
+import 'package:youtube_player_iframe/youtube_player_iframe.dart';
 
 class DeblevateVideoPlayerScreen extends StatefulWidget {
   final String title;
@@ -20,79 +20,83 @@ class DeblevateVideoPlayerScreen extends StatefulWidget {
 
 class _DeblevateVideoPlayerScreenState
     extends State<DeblevateVideoPlayerScreen> {
-  final YoutubeExplode _yt = YoutubeExplode();
-  VideoPlayerController? _controller;
-  List<MuxedStreamInfo> _streams = [];
-  MuxedStreamInfo? _selectedStream;
-  bool _isLoading = true;
-  String? _error;
-  bool _showControls = true;
+  late final YoutubePlayerController _controller;
+  StreamSubscription<YoutubePlayerValue>? _playerSub;
+  Timer? _progressTimer;
+
+  bool _isPlaying = false;
+  bool _isReady = false;
   double _playbackSpeed = 1.0;
+  bool _showControls = true;
   bool _isFullScreen = false;
+  double _currentSeconds = 0;
+  double _totalSeconds = 0;
 
   @override
   void initState() {
     super.initState();
-    _loadVideo();
-  }
+    _playbackSpeed = 1.0;
 
-  Future<void> _loadVideo() async {
-    setState(() {
-      _isLoading = true;
-      _error = null;
-      _playbackSpeed = 1.0;
+    _controller = YoutubePlayerController.fromVideoId(
+      videoId: widget.videoId,
+      autoPlay: true,
+      params: const YoutubePlayerParams(
+        showControls: false,
+        showFullscreenButton: false,
+        strictRelatedVideos: true,
+        playsInline: true,
+        enableCaption: true,
+      ),
+    );
+
+    _playerSub = _controller.stream.listen((value) {
+      if (!mounted) return;
+      final playing = value.playerState == PlayerState.playing;
+      final ready = value.playerState != PlayerState.unStarted &&
+          value.playerState != PlayerState.unknown;
+      setState(() {
+        _isPlaying = playing;
+        if (ready) _isReady = true;
+      });
     });
 
-    try {
-      final manifest =
-          await _yt.videos.streamsClient.getManifest(widget.videoId);
-      final muxed = manifest.muxed.toList()
-        ..sort((a, b) => b.bitrate.compareTo(a.bitrate));
-
-      if (muxed.isEmpty) {
+    _progressTimer =
+        Timer.periodic(const Duration(milliseconds: 500), (_) async {
+      if (!mounted || !_isReady) return;
+      final pos = await _controller.currentTime;
+      final dur = await _controller.duration;
+      if (mounted) {
         setState(() {
-          _error = 'কোনো ভিডিও স্ট্রিম পাওয়া যায়নি।';
-          _isLoading = false;
+          _currentSeconds = pos;
+          _totalSeconds = dur;
         });
-        return;
       }
-
-      _streams = muxed;
-      await _initializeStream(_streams.first);
-    } catch (e) {
-      setState(() {
-        _error = 'ভিডিও লোড করতে সমস্যা হয়েছে: $e';
-        _isLoading = false;
-      });
-    }
+    });
   }
 
-  Future<void> _initializeStream(MuxedStreamInfo stream,
-      {Duration? startAt}) async {
-    final oldController = _controller;
-    final newController = VideoPlayerController.networkUrl(stream.url);
-    await newController.initialize();
-    await newController.setPlaybackSpeed(_playbackSpeed);
-    if (startAt != null) {
-      await newController.seekTo(startAt);
-    }
-    await newController.play();
+  Future<void> _skip(int seconds) async {
+    final current = await _controller.currentTime;
+    double target = current + seconds;
+    if (target < 0) target = 0;
+    if (_totalSeconds > 0 && target > _totalSeconds) target = _totalSeconds;
 
+    await _controller.seekTo(seconds: target, allowSeekAhead: true);
     if (mounted) {
-      setState(() {
-        _selectedStream = stream;
-        _controller = newController;
-        _isLoading = false;
-      });
+      setState(() => _currentSeconds = target);
     }
-    await oldController?.dispose();
   }
 
-  void _skip(int seconds) {
-    if (_controller == null) return;
-    final current = _controller!.value.position;
-    final target = current + Duration(seconds: seconds);
-    _controller!.seekTo(target < Duration.zero ? Duration.zero : target);
+  Future<void> _changeSpeed(double speed) async {
+    setState(() => _playbackSpeed = speed);
+    await _controller.setPlaybackRate(speed);
+  }
+
+  Future<void> _togglePlayPause() async {
+    if (_isPlaying) {
+      await _controller.pauseVideo();
+    } else {
+      await _controller.playVideo();
+    }
   }
 
   void _toggleFullScreen() {
@@ -109,12 +113,23 @@ class _DeblevateVideoPlayerScreenState
     }
   }
 
+  String _formatDuration(double seconds) {
+    final d = Duration(seconds: seconds.round());
+    final mins = d.inMinutes.remainder(60).toString().padLeft(2, '0');
+    final secs = d.inSeconds.remainder(60).toString().padLeft(2, '0');
+    if (d.inHours > 0) {
+      return '${d.inHours}:$mins:$secs';
+    }
+    return '$mins:$secs';
+  }
+
   @override
   void dispose() {
+    _progressTimer?.cancel();
+    _playerSub?.cancel();
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);
-    _controller?.dispose();
-    _yt.close();
+    _controller.close();
     super.dispose();
   }
 
@@ -135,30 +150,27 @@ class _DeblevateVideoPlayerScreenState
                 : 16 / 9,
             child: Container(
               color: Colors.black,
-              child: _isLoading
-                  ? const Center(
-                      child:
-                          CircularProgressIndicator(color: Color(0xFF38BDF8)))
-                  : _error != null
-                      ? Center(
-                          child: Padding(
-                            padding: const EdgeInsets.all(16),
-                            child: Text(_error!,
-                                style:
-                                    const TextStyle(color: Colors.redAccent)),
-                          ),
-                        )
-                      : GestureDetector(
-                          onTap: () =>
-                              setState(() => _showControls = !_showControls),
-                          child: Stack(
-                            alignment: Alignment.center,
-                            children: [
-                              VideoPlayer(_controller!),
-                              if (_showControls) _buildControlsOverlay(),
-                            ],
-                          ),
-                        ),
+              child: Stack(
+                alignment: Alignment.center,
+                children: [
+                  IgnorePointer(
+                    child: YoutubePlayer(
+                      controller: _controller,
+                      aspectRatio: 16 / 9,
+                    ),
+                  ),
+                  Positioned.fill(
+                    child: GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: () =>
+                          setState(() => _showControls = !_showControls),
+                      child: _showControls
+                          ? _buildControlsOverlay()
+                          : const SizedBox.expand(),
+                    ),
+                  ),
+                ],
+              ),
             ),
           ),
           if (!_isFullScreen)
@@ -167,9 +179,9 @@ class _DeblevateVideoPlayerScreenState
               child: Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  Text(
-                    'Quality: ${_selectedStream?.qualityLabel ?? "Auto"}',
-                    style: const TextStyle(
+                  const Text(
+                    'Quality: Auto HD (up to 1080p)',
+                    style: TextStyle(
                         color: Color(0xFF38BDF8), fontWeight: FontWeight.bold),
                   ),
                   Text(
@@ -185,7 +197,9 @@ class _DeblevateVideoPlayerScreenState
   }
 
   Widget _buildControlsOverlay() {
-    final isPlaying = _controller!.value.isPlaying;
+    final maxSlider = _totalSeconds > 0 ? _totalSeconds : 1.0;
+    final currentSlider = _currentSeconds.clamp(0.0, maxSlider);
+
     return Container(
       color: Colors.black45,
       child: Column(
@@ -194,28 +208,10 @@ class _DeblevateVideoPlayerScreenState
           Row(
             mainAxisAlignment: MainAxisAlignment.end,
             children: [
-              PopupMenuButton<MuxedStreamInfo>(
-                icon: const Icon(Icons.hd_rounded, color: Colors.white),
-                tooltip: 'Quality',
-                onSelected: (stream) async {
-                  final pos = _controller!.value.position;
-                  setState(() => _isLoading = true);
-                  await _initializeStream(stream, startAt: pos);
-                },
-                itemBuilder: (_) => _streams
-                    .map((s) => PopupMenuItem(
-                          value: s,
-                          child: Text(s.qualityLabel),
-                        ))
-                    .toList(),
-              ),
               PopupMenuButton<double>(
                 icon: const Icon(Icons.speed_rounded, color: Colors.white),
-                tooltip: 'Speed',
-                onSelected: (speed) {
-                  setState(() => _playbackSpeed = speed);
-                  _controller?.setPlaybackSpeed(speed);
-                },
+                tooltip: 'Playback Speed',
+                onSelected: _changeSpeed,
                 itemBuilder: (_) => [0.75, 1.0, 1.25, 1.5, 2.0]
                     .map((s) => PopupMenuItem(value: s, child: Text('${s}x')))
                     .toList(),
@@ -228,41 +224,53 @@ class _DeblevateVideoPlayerScreenState
               _circleControl(Icons.replay_5_rounded, () => _skip(-5)),
               const SizedBox(width: 24),
               _circleControl(
-                isPlaying ? Icons.pause_rounded : Icons.play_arrow_rounded,
-                () => setState(() =>
-                    isPlaying ? _controller!.pause() : _controller!.play()),
+                _isPlaying ? Icons.pause_rounded : Icons.play_arrow_rounded,
+                _togglePlayPause,
                 size: 56,
               ),
               const SizedBox(width: 24),
               _circleControl(Icons.forward_5_rounded, () => _skip(5)),
             ],
           ),
-          Row(
-            children: [
-              Expanded(
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 12),
-                  child: VideoProgressIndicator(
-                    _controller!,
-                    allowScrubbing: true,
-                    colors: const VideoProgressColors(
-                      playedColor: Color(0xFF38BDF8),
-                      bufferedColor: Colors.white38,
-                      backgroundColor: Colors.white12,
+          Padding(
+            padding: const EdgeInsets.only(left: 12, right: 4, bottom: 4),
+            child: Row(
+              children: [
+                Text(
+                  '${_formatDuration(_currentSeconds)} / ${_formatDuration(_totalSeconds)}',
+                  style: const TextStyle(color: Colors.white, fontSize: 12),
+                ),
+                Expanded(
+                  child: SliderTheme(
+                    data: SliderTheme.of(context).copyWith(
+                      thumbShape:
+                          const RoundSliderThumbShape(enabledThumbRadius: 6),
+                      trackHeight: 3,
+                    ),
+                    child: Slider(
+                      value: currentSlider,
+                      min: 0,
+                      max: maxSlider,
+                      activeColor: const Color(0xFF38BDF8),
+                      inactiveColor: Colors.white24,
+                      onChanged: (val) =>
+                          setState(() => _currentSeconds = val),
+                      onChangeEnd: (val) =>
+                          _controller.seekTo(seconds: val, allowSeekAhead: true),
                     ),
                   ),
                 ),
-              ),
-              IconButton(
-                icon: Icon(
-                  _isFullScreen
-                      ? Icons.fullscreen_exit_rounded
-                      : Icons.fullscreen_rounded,
-                  color: Colors.white,
+                IconButton(
+                  icon: Icon(
+                    _isFullScreen
+                        ? Icons.fullscreen_exit_rounded
+                        : Icons.fullscreen_rounded,
+                    color: Colors.white,
+                  ),
+                  onPressed: _toggleFullScreen,
                 ),
-                onPressed: _toggleFullScreen,
-              ),
-            ],
+              ],
+            ),
           ),
         ],
       ),
@@ -286,3 +294,4 @@ class _DeblevateVideoPlayerScreenState
     );
   }
 }
+// END OF VIDEO PLAYER
