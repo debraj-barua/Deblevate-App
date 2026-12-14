@@ -111,24 +111,44 @@ class _SignInScreenState extends State<SignInScreen> {
     });
 
     try {
-      final googleUser = await GoogleSignIn().signIn();
-      if (googleUser == null) {
-        setState(() => _loading = false);
+      try {
+        final googleUser = await GoogleSignIn(
+          serverClientId:
+              '475175725126-nkv2rviq1md7f5cijjublhprniiqg5jg.apps.googleusercontent.com',
+        ).signIn();
+        if (googleUser == null) {
+          if (mounted) setState(() => _loading = false);
+          return;
+        }
+
+        final googleAuth = await googleUser.authentication;
+        final credential = GoogleAuthProvider.credential(
+          accessToken: googleAuth.accessToken,
+          idToken: googleAuth.idToken,
+        );
+
+        await FirebaseAuth.instance.signInWithCredential(credential);
         return;
+      } catch (e) {
+        final msg = e.toString();
+        if (!msg.contains('sign_in_canceled') && !msg.contains('canceled')) {
+          final provider = GoogleAuthProvider();
+          provider.addScope('email');
+          provider.addScope('profile');
+          await FirebaseAuth.instance.signInWithProvider(provider);
+          return;
+        }
       }
-
-      final googleAuth = await googleUser.authentication;
-      final credential = GoogleAuthProvider.credential(
-        accessToken: googleAuth.accessToken,
-        idToken: googleAuth.idToken,
-      );
-
-      await FirebaseAuth.instance.signInWithCredential(credential);
     } catch (e) {
-      setState(() {
-        _error = 'সাইন-ইন করতে সমস্যা হয়েছে: $e';
-        _loading = false;
-      });
+      if (mounted) {
+        setState(() {
+          _error = 'সাইন-ইন করতে সমস্যা হয়েছে: $e';
+        });
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _loading = false);
+      }
     }
   }
 
@@ -286,7 +306,9 @@ class _AccessLockedScreenState extends State<AccessLockedScreen> {
   }
 
   Future<void> _signOut() async {
-    await GoogleSignIn().signOut();
+    try {
+      await GoogleSignIn().signOut();
+    } catch (_) {}
     await FirebaseAuth.instance.signOut();
   }
 
@@ -411,7 +433,9 @@ class _MainNavigationState extends State<MainNavigation> {
             icon: const Icon(Icons.logout_rounded, color: Colors.white60),
             tooltip: 'Sign Out',
             onPressed: () async {
-              await GoogleSignIn().signOut();
+              try {
+                await GoogleSignIn().signOut();
+              } catch (_) {}
               await FirebaseAuth.instance.signOut();
             },
           ),
