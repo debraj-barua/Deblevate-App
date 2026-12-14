@@ -14,9 +14,6 @@ typedef DynamicMap = Map<String, dynamic>;
 
 const String _tgBotToken = String.fromEnvironment('TG_BOT_TOKEN');
 const String _adminChatId = '6052093462';
-// তোমার পার্সোনাল টেলিগ্রাম ইউজারনেম থাকলে এখানে দিতে পারো (যেমন: 'debraj_barua'),
-// ফাঁকা রাখলে সরাসরি তোমার পার্সোনাল Telegram ID (6052093462)-তে চ্যাট ওপেন হবে।
-const String _adminPersonalUsername = '';
 
 const String rtdbUrl = 'https://deblevate-default-rtdb.firebaseio.com';
 const List<String> adminEmails = [
@@ -90,22 +87,6 @@ Future<bool> openExternalUrl(String url) async {
     return true;
   } catch (_) {
     return false;
-  }
-}
-
-Future<void> openAdminPersonalChat({String? prefillText}) async {
-  if (_adminPersonalUsername.trim().isNotEmpty) {
-    final user = _adminPersonalUsername.trim().replaceAll('@', '');
-    final query = (prefillText != null && prefillText.isNotEmpty)
-        ? '?text=${Uri.encodeComponent(prefillText)}'
-        : '';
-    await openExternalUrl('https://t.me/$user$query');
-    return;
-  }
-
-  final openedDirect = await openExternalUrl('tg://user?id=$_adminChatId');
-  if (!openedDirect) {
-    await openExternalUrl('https://t.me/deblevate_admin_bot');
   }
 }
 
@@ -419,17 +400,6 @@ class _AccessLockedScreenState extends State<AccessLockedScreen> {
         .replaceAll('>', '&gt;');
   }
 
-  Future<void> _chatWithAdmin() async {
-    final email = widget.user.email ?? '';
-    final name = widget.user.displayName ?? 'Student';
-    final msg =
-        'Assalamu Alaikum! Ami Deblevate App er access nite chai.\n'
-        'Name: $name\n'
-        'Email: $email\n'
-        'UID: ${widget.user.uid}';
-    await openAdminPersonalChat(prefillText: msg);
-  }
-
   Future<void> _requestGrantAccess() async {
     setState(() {
       _sending = true;
@@ -492,7 +462,7 @@ class _AccessLockedScreenState extends State<AccessLockedScreen> {
           _sending = false;
           _isError = false;
           _statusMsg =
-              '✅ রিকোয়েস্ট পাঠানো হয়েছে! অ্যাডমিন রিপ্লাই দিলে নিচে দেখা যাবে এবং অ্যাপ্রুভ করলেই অ্যাপ অটোমেটিক খুলে যাবে।';
+              '✅ রিকোয়েস্ট পাঠানো হয়েছে! বটের মাধ্যমে রিপ্লাই এলে নিচে দেখা যাবে এবং অ্যাপ্রুভ করলেই অ্যাপ খুলে যাবে।';
         });
       }
     } catch (e) {
@@ -573,33 +543,12 @@ class _AccessLockedScreenState extends State<AccessLockedScreen> {
                 ),
                 const SizedBox(height: 14),
                 const Text(
-                  'অ্যাপের সকল প্রিমিয়াম ক্লাস ও PDF আনলক করতে নিচের বাটন থেকে সরাসরি অ্যাডমিনের সাথে টেলিগ্রামে চ্যাট করে পেমেন্ট সম্পন্ন করুন এবং এরপর "Request Access" বাটনে চাপুন।',
+                  'অ্যাপের সকল প্রিমিয়াম ক্লাস ও PDF আনলক করতে নিচের "Request Access" বাটনে চাপুন। বটের মাধ্যমে রিপ্লাই এলে নিচে দেখা যাবে এবং অ্যাপ্রুভ করলেই অ্যাপ খুলে যাবে।',
                   textAlign: TextAlign.center,
                   style: TextStyle(
                       color: Colors.white70, fontSize: 13, height: 1.45),
                 ),
                 const SizedBox(height: 24),
-                SizedBox(
-                  width: double.infinity,
-                  child: ElevatedButton.icon(
-                    onPressed: _chatWithAdmin,
-                    icon: const Icon(Icons.chat_rounded),
-                    label: const Text(
-                      'Chat with Admin (Telegram)',
-                      style:
-                          TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
-                    ),
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: const Color(0xFF0EA5E9),
-                      foregroundColor: Colors.white,
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 20, vertical: 14),
-                      shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(12)),
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 12),
                 SizedBox(
                   width: double.infinity,
                   child: _sending
@@ -674,7 +623,7 @@ class _AccessLockedScreenState extends State<AccessLockedScreen> {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           const Text(
-                            '📩 Reply from Admin:',
+                            '📩 Reply from Bot:',
                             style: TextStyle(
                               color: Color(0xFF06B6D4),
                               fontWeight: FontWeight.bold,
@@ -987,11 +936,6 @@ class _MainNavigationState extends State<MainNavigation> {
         ),
         centerTitle: true,
         actions: [
-          IconButton(
-            icon: const Icon(Icons.send_rounded, color: Color(0xFF0EA5E9)),
-            tooltip: 'Chat with Admin',
-            onPressed: () => openAdminPersonalChat(),
-          ),
           IconButton(
             icon: const Icon(Icons.logout_rounded, color: Colors.redAccent),
             tooltip: 'Logout',
