@@ -559,5 +559,48 @@ class _CoursesTabState extends State<CoursesTab> {
                   const SizedBox(width: 8),
                   ElevatedButton(
                     onPressed: _playCustomUrl,
-                    style: ElevatedButton.styleFrom
-                    
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: const Color(0xFF38BDF8),
+                      foregroundColor: Colors.black,
+                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                    ),
+                    child: const Text('Play', style: TextStyle(fontWeight: FontWeight.bold)),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 18),
+        const Text('Course Lectures', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+        const SizedBox(height: 10),
+        ...demoClasses.map((item) => Card(
+              color: const Color(0xFF110C1D),
+              margin: const EdgeInsets.only(bottom: 12),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+              child: ListTile(
+                leading: const CircleAvatar(
+                  backgroundColor: Color(0xFF1E3A8A),
+                  child: Icon(Icons.play_arrow_rounded, color: Color(0xFF38BDF8)),
+                ),
+                title: Text(item.title, style: const TextStyle(fontWeight: FontWeight.bold)),
+                subtitle: Text(item.subject, style: const TextStyle(color: Colors.white60)),
+                trailing: const Icon(Icons.chevron_right_rounded, color: Colors.white54),
+                onTap: () {
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => DeblevateVideoPlayerScreen(
+                        title: item.title,
+                        videoId: item.videoId,
+                      ),
+                    ),
+                  );
+                },
+              ),
+            )),
+      ],
+    );
+  }
+}
