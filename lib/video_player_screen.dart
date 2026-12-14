@@ -23,8 +23,10 @@ class _DeblevateVideoPlayerScreenState
   late final YoutubePlayerController _controller;
   StreamSubscription<YoutubePlayerValue>? _playerSub;
   Timer? _progressTimer;
+  Timer? _autoHideTimer;
 
   bool _isPlaying = false;
+  bool _isPaused = false;
   bool _isReady = false;
   double _playbackSpeed = 1.0;
   bool _showControls = true;
@@ -53,12 +55,21 @@ class _DeblevateVideoPlayerScreenState
     _playerSub = _controller.stream.listen((value) {
       if (!mounted) return;
       final playing = value.playerState == PlayerState.playing;
+      final paused = value.playerState == PlayerState.paused ||
+          value.playerState == PlayerState.ended;
       final ready = value.playerState != PlayerState.unStarted &&
           value.playerState != PlayerState.unknown;
       setState(() {
         _isPlaying = playing;
+        _isPaused = paused;
         if (ready) _isReady = true;
-        if (!playing && ready) _showControls = true;
+        if (playing) {
+          _showControls = false;
+          _autoHideTimer?.cancel();
+        } else if (paused) {
+          _showControls = true;
+          _autoHideTimer?.cancel();
+        }
       });
     });
 
@@ -76,6 +87,26 @@ class _DeblevateVideoPlayerScreenState
     });
   }
 
+  void _startAutoHideTimer() {
+    _autoHideTimer?.cancel();
+    _autoHideTimer = Timer(const Duration(seconds: 3), () {
+      if (mounted && _isPlaying) {
+        setState(() => _showControls = false);
+      }
+    });
+  }
+
+  void _onTapPlayer() {
+    setState(() {
+      _showControls = !_showControls;
+    });
+    if (_showControls && _isPlaying) {
+      _startAutoHideTimer();
+    } else {
+      _autoHideTimer?.cancel();
+    }
+  }
+
   Future<void> _skip(int seconds) async {
     final current = await _controller.currentTime;
     double target = current + seconds;
@@ -85,12 +116,14 @@ class _DeblevateVideoPlayerScreenState
     await _controller.seekTo(seconds: target, allowSeekAhead: true);
     if (mounted) {
       setState(() => _currentSeconds = target);
+      if (_isPlaying) _startAutoHideTimer();
     }
   }
 
   Future<void> _changeSpeed(double speed) async {
     setState(() => _playbackSpeed = speed);
     await _controller.setPlaybackRate(speed);
+    if (_isPlaying) _startAutoHideTimer();
   }
 
   Future<void> _togglePlayPause() async {
@@ -98,6 +131,9 @@ class _DeblevateVideoPlayerScreenState
       await _controller.pauseVideo();
     } else {
       await _controller.playVideo();
+      if (mounted) {
+        setState(() => _showControls = false);
+      }
     }
   }
 
@@ -113,6 +149,7 @@ class _DeblevateVideoPlayerScreenState
       SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
       SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);
     }
+    if (_isPlaying) _startAutoHideTimer();
   }
 
   String _formatDuration(double seconds) {
@@ -127,6 +164,7 @@ class _DeblevateVideoPlayerScreenState
 
   @override
   void dispose() {
+    _autoHideTimer?.cancel();
     _progressTimer?.cancel();
     _playerSub?.cancel();
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
@@ -137,7 +175,7 @@ class _DeblevateVideoPlayerScreenState
 
   @override
   Widget build(BuildContext context) {
-    final showPauseCover = _isReady && !_isPlaying;
+    final showPauseCover = _isReady && _isPaused;
 
     return Scaffold(
       appBar: _isFullScreen
@@ -166,8 +204,7 @@ class _DeblevateVideoPlayerScreenState
                   Positioned.fill(
                     child: GestureDetector(
                       behavior: HitTestBehavior.opaque,
-                      onTap: () =>
-                          setState(() => _showControls = !_showControls),
+                      onTap: _onTapPlayer,
                       child: (_showControls || showPauseCover)
                           ? _buildControlsOverlay(showPauseCover)
                           : const SizedBox.expand(),
@@ -205,22 +242,33 @@ class _DeblevateVideoPlayerScreenState
     final currentSlider = _currentSeconds.clamp(0.0, maxSlider);
 
     return Container(
-      color: isPausedCover ? Colors.black87 : Colors.black45,
+      color: isPausedCover ? Colors.black87 : Colors.transparent,
       child: Column(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.end,
-            children: [
-              PopupMenuButton<double>(
-                icon: const Icon(Icons.speed_rounded, color: Colors.white),
-                tooltip: 'Playback Speed',
-                onSelected: _changeSpeed,
-                itemBuilder: (_) => [0.75, 1.0, 1.25, 1.5, 2.0]
-                    .map((s) => PopupMenuItem(value: s, child: Text('${s}x')))
-                    .toList(),
-              ),
-            ],
+          Container(
+            decoration: isPausedCover
+                ? null
+                : const BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      colors: [Colors.black54, Colors.transparent],
+                    ),
+                  ),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: [
+                PopupMenuButton<double>(
+                  icon: const Icon(Icons.speed_rounded, color: Colors.white),
+                  tooltip: 'Playback Speed',
+                  onSelected: _changeSpeed,
+                  itemBuilder: (_) => [0.75, 1.0, 1.25, 1.5, 2.0]
+                      .map((s) => PopupMenuItem(value: s, child: Text('${s}x')))
+                      .toList(),
+                ),
+              ],
+            ),
           ),
           Row(
             mainAxisAlignment: MainAxisAlignment.center,
@@ -236,8 +284,17 @@ class _DeblevateVideoPlayerScreenState
               _circleControl(Icons.forward_5_rounded, () => _skip(5)),
             ],
           ),
-          Padding(
+          Container(
             padding: const EdgeInsets.only(left: 12, right: 4, bottom: 4),
+            decoration: isPausedCover
+                ? null
+                : const BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.bottomCenter,
+                      end: Alignment.topCenter,
+                      colors: [Colors.black54, Colors.transparent],
+                    ),
+                  ),
             child: Row(
               children: [
                 Text(
@@ -257,10 +314,14 @@ class _DeblevateVideoPlayerScreenState
                       max: maxSlider,
                       activeColor: const Color(0xFF38BDF8),
                       inactiveColor: Colors.white24,
-                      onChanged: (val) =>
-                          setState(() => _currentSeconds = val),
-                      onChangeEnd: (val) =>
-                          _controller.seekTo(seconds: val, allowSeekAhead: true),
+                      onChanged: (val) {
+                        _autoHideTimer?.cancel();
+                        setState(() => _currentSeconds = val);
+                      },
+                      onChangeEnd: (val) {
+                        _controller.seekTo(seconds: val, allowSeekAhead: true);
+                        if (_isPlaying) _startAutoHideTimer();
+                      },
                     ),
                   ),
                 ),
