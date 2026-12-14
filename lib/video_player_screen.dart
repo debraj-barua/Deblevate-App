@@ -343,8 +343,8 @@ class _DeblevateStudioPlayerScreenState
                             }
                           });
                         }
-                        msgs.sort((a, b) => (a['timestamp'] ?? 0)
-                            .compareTo(b['timestamp'] ?? 0));
+                        msgs.sort((a, b) => ((a['timestamp'] ?? 0) as num)
+                            .compareTo((b['timestamp'] ?? 0) as num));
 
                         if (msgs.isEmpty) {
                           return const Center(
