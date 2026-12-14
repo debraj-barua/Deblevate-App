@@ -425,7 +425,8 @@ class _AccessLockedScreenState extends State<AccessLockedScreen> {
     final msg =
         'Assalamu Alaikum! Ami Deblevate App er access nite chai.\n'
         'Name: $name\n'
-        'Email: $email';
+        'Email: $email\n'
+        'UID: ${widget.user.uid}';
     await openAdminPersonalChat(prefillText: msg);
   }
 
@@ -438,6 +439,7 @@ class _AccessLockedScreenState extends State<AccessLockedScreen> {
 
     final email = widget.user.email ?? '';
     final name = widget.user.displayName ?? 'Student';
+    final uid = widget.user.uid;
 
     try {
       final db = FirebaseDatabase.instanceFor(
@@ -448,7 +450,7 @@ class _AccessLockedScreenState extends State<AccessLockedScreen> {
       await db.ref('access_requests/${widget.emailKey}').set({
         'email': email,
         'name': name,
-        'uid': widget.user.uid,
+        'uid': uid,
         'requestedAt': ServerValue.timestamp,
         'source': 'android_app',
       });
@@ -459,10 +461,14 @@ class _AccessLockedScreenState extends State<AccessLockedScreen> {
 
       final safeName = _escapeHtml(name);
       final safeEmail = _escapeHtml(email);
+      final safeUid = _escapeHtml(uid);
       final message = '🔔 <b>App Access Request</b>\n'
           '👤 <b>Name:</b> $safeName\n'
-          '📧 <b>Email:</b> <code>$safeEmail</code>\n\n'
-          'Tap below to copy &amp; grant access:\n'
+          '📧 <b>Email:</b> <code>$safeEmail</code>\n'
+          '🆔 <b>UID:</b> <code>$safeUid</code>\n\n'
+          'Reply in bot:\n'
+          '<code>/reply $safeUid </code>\n'
+          'Grant access:\n'
           '<code>/add $safeEmail</code>';
 
       final tgRes = await http.post(
@@ -486,7 +492,7 @@ class _AccessLockedScreenState extends State<AccessLockedScreen> {
           _sending = false;
           _isError = false;
           _statusMsg =
-              '✅ রিকোয়েস্ট পাঠানো হয়েছে! পেমেন্ট সম্পন্ন হয়ে থাকলে অ্যাডমিন অ্যাপ্রুভ করার সাথে সাথে অ্যাপ অটোমেটিক খুলে যাবে।';
+              '✅ রিকোয়েস্ট পাঠানো হয়েছে! অ্যাডমিন রিপ্লাই দিলে নিচে দেখা যাবে এবং অ্যাপ্রুভ করলেই অ্যাপ অটোমেটিক খুলে যাবে।';
         });
       }
     } catch (e) {
@@ -509,6 +515,11 @@ class _AccessLockedScreenState extends State<AccessLockedScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final repliesRef = FirebaseDatabase.instanceFor(
+      app: Firebase.app(),
+      databaseURL: rtdbUrl,
+    ).ref('admin_replies/${widget.user.uid}');
+
     return Scaffold(
       appBar: AppBar(
         backgroundColor: const Color(0xFF05020A),
@@ -523,7 +534,7 @@ class _AccessLockedScreenState extends State<AccessLockedScreen> {
         ],
       ),
       body: Center(
-        child: Padding(
+        child: SingleChildScrollView(
           padding: const EdgeInsets.all(24),
           child: Container(
             padding: const EdgeInsets.all(24),
@@ -631,6 +642,63 @@ class _AccessLockedScreenState extends State<AccessLockedScreen> {
                     ),
                   ),
                 ],
+                StreamBuilder<DatabaseEvent>(
+                  stream: repliesRef.onValue,
+                  builder: (context, snap) {
+                    final val = snap.data?.snapshot.value;
+                    if (val is! Map) return const SizedBox.shrink();
+
+                    final List<DynamicMap> items = [];
+                    val.forEach((_, v) {
+                      if (v is Map && v['text'] != null) {
+                        items.add(Map<String, dynamic>.from(v));
+                      } else if (v != null) {
+                        items.add({'text': v.toString(), 'sentAt': 0});
+                      }
+                    });
+                    items.sort((a, b) => ((a['sentAt'] ?? 0) as num)
+                        .compareTo((b['sentAt'] ?? 0) as num));
+
+                    if (items.isEmpty) return const SizedBox.shrink();
+
+                    return Container(
+                      width: double.infinity,
+                      margin: const EdgeInsets.only(top: 18),
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF0A0514),
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(color: const Color(0xFF06B6D4)),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Text(
+                            '📩 Reply from Admin:',
+                            style: TextStyle(
+                              color: Color(0xFF06B6D4),
+                              fontWeight: FontWeight.bold,
+                              fontSize: 12,
+                            ),
+                          ),
+                          const SizedBox(height: 6),
+                          ...items.map(
+                            (m) => Padding(
+                              padding: const EdgeInsets.only(bottom: 5),
+                              child: Text(
+                                '• ${m['text']}',
+                                style: const TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 12.5,
+                                    height: 1.35),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    );
+                  },
+                ),
               ],
             ),
           ),
