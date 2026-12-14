@@ -9,7 +9,7 @@ import 'tabs.dart';
 import 'video_player_screen.dart';
 
 const String _tgBotToken = String.fromEnvironment('TG_BOT_TOKEN');
-const String _adminChatId = '7944974836';
+const String _adminChatId = '6052093462';
 const String _rtdbUrl = 'https://deblevate-default-rtdb.firebaseio.com';
 
 void main() async {
@@ -44,7 +44,7 @@ class AuthGate extends StatelessWidget {
   const AuthGate({super.key});
 
   String _emailToKey(String email) {
-    return email.trim().toLowerCase().replaceAll('.', '_');
+    return email.trim().toLowerCase().replaceAll('.', '_at_');
   }
 
   @override
@@ -211,6 +211,13 @@ class _AccessLockedScreenState extends State<AccessLockedScreen> {
   bool _sent = false;
   String? _statusMsg;
 
+  String _escapeHtml(String text) {
+    return text
+        .replaceAll('&', '&amp;')
+        .replaceAll('<', '&lt;')
+        .replaceAll('>', '&gt;');
+  }
+
   Future<void> _requestTestAccess() async {
     setState(() {
       _sending = true;
@@ -234,22 +241,31 @@ class _AccessLockedScreenState extends State<AccessLockedScreen> {
         'source': 'android_app',
       });
 
-      if (_tgBotToken.isNotEmpty) {
-        final message = '🔔 *New App Test Access Request*\n'
-            '👤 *Name:* $name\n'
-            '📧 *Email:* `$email`\n\n'
-            'Tap below to copy & approve:\n'
-            '`/add $email`';
+      if (_tgBotToken.isEmpty) {
+        throw Exception('GitHub Secret-এ TG_BOT_TOKEN সেট করা হয়নি।');
+      }
 
-        await http.post(
-          Uri.parse('https://api.telegram.org/bot$_tgBotToken/sendMessage'),
-          headers: {'Content-Type': 'application/json'},
-          body: jsonEncode({
-            'chat_id': _adminChatId,
-            'text': message,
-            'parse_mode': 'Markdown',
-          }),
-        );
+      final safeName = _escapeHtml(name);
+      final safeEmail = _escapeHtml(email);
+      final message = '🔔 <b>New App Test Access Request</b>\n'
+          '👤 <b>Name:</b> $safeName\n'
+          '📧 <b>Email:</b> <code>$safeEmail</code>\n\n'
+          'Tap below to copy &amp; approve:\n'
+          '<code>/add $safeEmail</code>';
+
+      final tgRes = await http.post(
+        Uri.parse('https://api.telegram.org/bot$_tgBotToken/sendMessage'),
+        headers: {'Content-Type': 'application/json'},
+        body: jsonEncode({
+          'chat_id': _adminChatId,
+          'text': message,
+          'parse_mode': 'HTML',
+        }),
+      );
+
+      if (tgRes.statusCode != 200) {
+        final errData = jsonDecode(tgRes.body);
+        throw Exception('Telegram Error: ${errData['description'] ?? tgRes.body}');
       }
 
       if (mounted) {
@@ -263,7 +279,7 @@ class _AccessLockedScreenState extends State<AccessLockedScreen> {
       if (mounted) {
         setState(() {
           _sending = false;
-          _statusMsg = 'রিকোয়েস্ট পাঠাতে সমস্যা হয়েছে: $e';
+          _statusMsg = 'সমস্যা হয়েছে: $e';
         });
       }
     }
