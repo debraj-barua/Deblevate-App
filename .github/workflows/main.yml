@@ -28,39 +28,92 @@ jobs:
       - name: Add Internet Permission
         run: sed -i 's/<application/<uses-permission android:name="android.permission.INTERNET"\/>\n    <application/' android/app/src/main/AndroidManifest.xml
 
-      - name: Setup Fixed Debug Keystore
+      - name: Setup Fixed RSA Debug Keystore
         run: |
           pip install -q cryptography
           mkdir -p ~/.android
           python3 -c '
-          import os, datetime
+          import random, math, datetime
           from cryptography import x509
           from cryptography.x509.oid import NameOID
           from cryptography.hazmat.primitives import hashes, serialization
-          from cryptography.hazmat.primitives.asymmetric import ec
+          from cryptography.hazmat.primitives.asymmetric import rsa
           from cryptography.hazmat.primitives.serialization import pkcs12
 
-          key = ec.derive_private_key(0x4445424C455641544532303236, ec.SECP256R1())
-          subject = issuer = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Android Debug")])
+          rng = random.Random(202612142026)
+
+          def is_prime(n):
+              if n < 2:
+                  return False
+              for p in (2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37):
+                  if n % p == 0:
+                      return n == p
+              d, s = n - 1, 0
+              while d % 2 == 0:
+                  d //= 2
+                  s += 1
+              for a in (2, 325, 9375, 28178, 450775, 9780504, 1795265022):
+                  if a % n == 0:
+                      continue
+                  x = pow(a, d, n)
+                  if x == 1 or x == n - 1:
+                      continue
+                  for _ in range(s - 1):
+                      x = pow(x, 2, n)
+                      if x == n - 1:
+                          break
+                  else:
+                      return False
+              return True
+
+          def next_prime(bits):
+              while True:
+                  cand = rng.getrandbits(bits) | (1 << (bits - 1)) | 1
+                  if math.gcd(cand - 1, 65537) == 1 and is_prime(cand):
+                      return cand
+
+          p, q = next_prime(1024), next_prime(1024)
+          if p < q:
+              p, q = q, p
+          n, e = p * q, 65537
+          phi = (p - 1) * (q - 1)
+          d = pow(e, -1, phi)
+
+          priv = rsa.RSAPrivateNumbers(
+              p=p, q=q, d=d,
+              dmp1=d % (p - 1), dmq1=d % (q - 1), iqmp=pow(q, -1, p),
+              public_numbers=rsa.RSAPublicNumbers(e=e, n=n)
+          ).private_key()
+
+          subject = issuer = x509.Name([
+              x509.NameAttribute(NameOID.COUNTRY_NAME, "US"),
+              x509.NameAttribute(NameOID.ORGANIZATION_NAME, "Android"),
+              x509.NameAttribute(NameOID.COMMON_NAME, "Android Debug"),
+          ])
           cert = (
               x509.CertificateBuilder()
               .subject_name(subject)
               .issuer_name(issuer)
-              .public_key(key.public_key())
-              .serial_number(1000)
+              .public_key(priv.public_key())
+              .serial_number(1)
               .not_valid_before(datetime.datetime(2024, 1, 1, tzinfo=datetime.timezone.utc))
               .not_valid_after(datetime.datetime(2054, 1, 1, tzinfo=datetime.timezone.utc))
-              .sign(key, hashes.SHA256())
+              .sign(priv, hashes.SHA256())
           )
           p12 = pkcs12.serialize_key_and_certificates(
-              b"androiddebugkey", key, cert, None, serialization.BestAvailableEncryption(b"android")
+              b"androiddebugkey", priv, cert, None, serialization.BestAvailableEncryption(b"android")
           )
-          open(os.path.expanduser("~/.android/debug.keystore"), "wb").write(p12)
+          open("/tmp/raw_debug.p12", "wb").write(p12)
           '
+          rm -f ~/.android/debug.keystore
+          keytool -importkeystore \
+            -srckeystore /tmp/raw_debug.p12 -srcstoretype PKCS12 -srcstorepass android -srcalias androiddebugkey \
+            -destkeystore ~/.android/debug.keystore -deststoretype JKS -deststorepass android -destalias androiddebugkey -destkeypass android
 
       - name: Configure Firebase and Gradle
         run: |
-          cp google-services.json android/app/google-services.json
+          GS_FILE=$(ls -t google-services*.json | head -n 1)
+          cp "$GS_FILE" android/app/google-services.json
           python3 -c '
           import pathlib
 
