@@ -1,8 +1,20 @@
+import 'dart:convert';
 import 'package:flutter/material.dart';
+import 'package:firebase_core/firebase_core.dart';
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:firebase_database/firebase_database.dart';
+import 'package:google_sign_in/google_sign_in.dart';
+import 'package:http/http.dart' as http;
 import 'tabs.dart';
 import 'video_player_screen.dart';
 
-void main() {
+const String _tgBotToken = String.fromEnvironment('TG_BOT_TOKEN');
+const String _adminChatId = '7944974836';
+const String _rtdbUrl = 'https://deblevate-default-rtdb.firebaseio.com';
+
+void main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  await Firebase.initializeApp();
   runApp(const DeblevateApp());
 }
 
@@ -23,7 +35,325 @@ class DeblevateApp extends StatelessWidget {
           surface: Color(0xFF110C1D),
         ),
       ),
-      home: const MainNavigation(),
+      home: const AuthGate(),
+    );
+  }
+}
+
+class AuthGate extends StatelessWidget {
+  const AuthGate({super.key});
+
+  String _emailToKey(String email) {
+    return email.trim().toLowerCase().replaceAll('.', '_');
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return StreamBuilder<User?>(
+      stream: FirebaseAuth.instance.authStateChanges(),
+      builder: (context, authSnap) {
+        if (authSnap.connectionState == ConnectionState.waiting) {
+          return const Scaffold(
+            body: Center(child: CircularProgressIndicator(color: Color(0xFF38BDF8))),
+          );
+        }
+
+        final user = authSnap.data;
+        if (user == null || user.email == null) {
+          return const SignInScreen();
+        }
+
+        final emailKey = _emailToKey(user.email!);
+        final db = FirebaseDatabase.instanceFor(
+          app: Firebase.app(),
+          databaseURL: _rtdbUrl,
+        );
+
+        return StreamBuilder<DatabaseEvent>(
+          stream: db.ref('whitelisted_emails/$emailKey').onValue,
+          builder: (context, accessSnap) {
+            if (accessSnap.connectionState == ConnectionState.waiting) {
+              return const Scaffold(
+                body: Center(child: CircularProgressIndicator(color: Color(0xFF38BDF8))),
+              );
+            }
+
+            final val = accessSnap.data?.snapshot.value;
+            final isAllowed = val != null && val != false;
+
+            if (isAllowed) {
+              return const MainNavigation();
+            }
+
+            return AccessLockedScreen(user: user, emailKey: emailKey);
+          },
+        );
+      },
+    );
+  }
+}
+
+class SignInScreen extends StatefulWidget {
+  const SignInScreen({super.key});
+
+  @override
+  State<SignInScreen> createState() => _SignInScreenState();
+}
+
+class _SignInScreenState extends State<SignInScreen> {
+  bool _loading = false;
+  String? _error;
+
+  Future<void> _signInWithGoogle() async {
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+
+    try {
+      final googleUser = await GoogleSignIn().signIn();
+      if (googleUser == null) {
+        setState(() => _loading = false);
+        return;
+      }
+
+      final googleAuth = await googleUser.authentication;
+      final credential = GoogleAuthProvider.credential(
+        accessToken: googleAuth.accessToken,
+        idToken: googleAuth.idToken,
+      );
+
+      await FirebaseAuth.instance.signInWithCredential(credential);
+    } catch (e) {
+      setState(() {
+        _error = 'সাইন-ইন করতে সমস্যা হয়েছে: $e';
+        _loading = false;
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              const Icon(Icons.school_rounded, size: 72, color: Color(0xFF38BDF8)),
+              const SizedBox(height: 16),
+              const Text(
+                'DEBLEVATE',
+                style: TextStyle(
+                  fontSize: 28,
+                  fontWeight: FontWeight.bold,
+                  letterSpacing: 3,
+                  color: Color(0xFF38BDF8),
+                ),
+              ),
+              const SizedBox(height: 8),
+              const Text(
+                'ক্লাস ও নোট অ্যাক্সেস করতে আপনার Google অ্যাকাউন্ট দিয়ে লগইন করুন',
+                textAlign: TextAlign.center,
+                style: TextStyle(color: Colors.white70),
+              ),
+              const SizedBox(height: 32),
+              if (_loading)
+                const CircularProgressIndicator(color: Color(0xFF38BDF8))
+              else
+                ElevatedButton.icon(
+                  onPressed: _signInWithGoogle,
+                  icon: const Icon(Icons.login_rounded),
+                  label: const Text(
+                    'Continue with Google',
+                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                  ),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFF38BDF8),
+                    foregroundColor: Colors.black,
+                    padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 14),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                  ),
+                ),
+              if (_error != null) ...[
+                const SizedBox(height: 16),
+                Text(
+                  _error!,
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(color: Colors.redAccent, fontSize: 13),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class AccessLockedScreen extends StatefulWidget {
+  final User user;
+  final String emailKey;
+
+  const AccessLockedScreen({
+    super.key,
+    required this.user,
+    required this.emailKey,
+  });
+
+  @override
+  State<AccessLockedScreen> createState() => _AccessLockedScreenState();
+}
+
+class _AccessLockedScreenState extends State<AccessLockedScreen> {
+  bool _sending = false;
+  bool _sent = false;
+  String? _statusMsg;
+
+  Future<void> _requestTestAccess() async {
+    setState(() {
+      _sending = true;
+      _statusMsg = null;
+    });
+
+    final email = widget.user.email ?? '';
+    final name = widget.user.displayName ?? 'Student';
+
+    try {
+      final db = FirebaseDatabase.instanceFor(
+        app: Firebase.app(),
+        databaseURL: _rtdbUrl,
+      );
+
+      await db.ref('access_requests/${widget.emailKey}').set({
+        'email': email,
+        'name': name,
+        'uid': widget.user.uid,
+        'requestedAt': ServerValue.timestamp,
+        'source': 'android_app',
+      });
+
+      if (_tgBotToken.isNotEmpty) {
+        final message = '🔔 *New App Test Access Request*\n'
+            '👤 *Name:* $name\n'
+            '📧 *Email:* `$email`\n\n'
+            'Tap below to copy & approve:\n'
+            '`/add $email`';
+
+        await http.post(
+          Uri.parse('https://api.telegram.org/bot$_tgBotToken/sendMessage'),
+          headers: {'Content-Type': 'application/json'},
+          body: jsonEncode({
+            'chat_id': _adminChatId,
+            'text': message,
+            'parse_mode': 'Markdown',
+          }),
+        );
+      }
+
+      if (mounted) {
+        setState(() {
+          _sending = false;
+          _sent = true;
+          _statusMsg = 'রিকোয়েস্ট পাঠানো হয়েছে! অ্যাডমিন অ্যাপ্রুভ করলেই অ্যাপ অটোমেটিক খুলে যাবে।';
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _sending = false;
+          _statusMsg = 'রিকোয়েস্ট পাঠাতে সমস্যা হয়েছে: $e';
+        });
+      }
+    }
+  }
+
+  Future<void> _signOut() async {
+    await GoogleSignIn().signOut();
+    await FirebaseAuth.instance.signOut();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        backgroundColor: const Color(0xFF05020A),
+        title: const Text('DEBLEVATE', style: TextStyle(color: Color(0xFF38BDF8), letterSpacing: 2)),
+        actions: [
+          IconButton(
+            icon: const Icon(Icons.logout_rounded, color: Colors.white70),
+            tooltip: 'Sign Out',
+            onPressed: _signOut,
+          ),
+        ],
+      ),
+      body: Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Container(
+            padding: const EdgeInsets.all(24),
+            decoration: BoxDecoration(
+              color: const Color(0xFF110C1D),
+              borderRadius: BorderRadius.circular(20),
+              border: Border.all(color: const Color(0x4D38BDF8)),
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Icon(Icons.lock_person_rounded, size: 60, color: Color(0xFFFACC15)),
+                const SizedBox(height: 16),
+                const Text(
+                  'Access Not Granted Yet',
+                  style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  widget.user.email ?? '',
+                  style: const TextStyle(color: Color(0xFF38BDF8), fontWeight: FontWeight.w600),
+                ),
+                const SizedBox(height: 12),
+                const Text(
+                  'আপনার এই ইমেইলে এখনো অ্যাপ অ্যাক্সেস চালু করা হয়নি। টেস্ট অ্যাক্সেস পেতে নিচের বাটনে চাপ দিন।',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(color: Colors.white70, fontSize: 13),
+                ),
+                const SizedBox(height: 24),
+                if (_sending)
+                  const CircularProgressIndicator(color: Color(0xFF38BDF8))
+                else
+                  ElevatedButton.icon(
+                    onPressed: _sent ? null : _requestTestAccess,
+                    icon: Icon(_sent ? Icons.check_circle_rounded : Icons.send_rounded),
+                    label: Text(
+                      _sent ? 'Request Sent (Waiting...)' : 'Grant Me Access for Test',
+                      style: const TextStyle(fontWeight: FontWeight.bold),
+                    ),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: const Color(0xFFFACC15),
+                      foregroundColor: Colors.black,
+                      disabledBackgroundColor: Colors.white24,
+                      disabledForegroundColor: Colors.white70,
+                      padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 14),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                    ),
+                  ),
+                if (_statusMsg != null) ...[
+                  const SizedBox(height: 14),
+                  Text(
+                    _statusMsg!,
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      color: _sent ? const Color(0xFF38BDF8) : Colors.redAccent,
+                      fontSize: 13,
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+      ),
     );
   }
 }
@@ -60,6 +390,16 @@ class _MainNavigationState extends State<MainNavigation> {
           ),
         ),
         centerTitle: true,
+        actions: [
+          IconButton(
+            icon: const Icon(Icons.logout_rounded, color: Colors.white60),
+            tooltip: 'Sign Out',
+            onPressed: () async {
+              await GoogleSignIn().signOut();
+              await FirebaseAuth.instance.signOut();
+            },
+          ),
+        ],
       ),
       body: _pages[_selectedIndex],
       bottomNavigationBar: NavigationBar(
