@@ -6,6 +6,9 @@ import 'course_data.dart';
 import 'main.dart';
 import 'video_player_screen.dart';
 
+typedef StringMap = Map<String, String>;
+typedef DynamicMap = Map<String, dynamic>;
+
 class HomeTab extends StatelessWidget {
   final User user;
   final Map<String, dynamic> profile;
@@ -424,7 +427,7 @@ class _NotesTabState extends State<NotesTab> {
 
   @override
   Widget build(BuildContext context) {
-    final List> pdfList = [];
+    final List<StringMap> pdfList = [];
     for (final course in allCourses) {
       if (_selectedSubject != 'all' && course.subject != _selectedSubject) {
         continue;
@@ -746,7 +749,7 @@ class AdminProfilesLogScreen extends StatelessWidget {
                 child: CircularProgressIndicator(color: Color(0xFF00C988)));
           }
           final raw = snap.data?.snapshot.value;
-          final List> profiles = [];
+          final List<DynamicMap> profiles = [];
           if (raw is Map) {
             raw.forEach((_, val) {
               if (val is Map && val['profile'] is Map) {
