@@ -5,6 +5,7 @@ import 'package:firebase_database/firebase_database.dart';
 import 'course_data.dart';
 import 'main.dart';
 import 'video_player_screen.dart';
+import 'updater.dart';
 
 typedef StringMap = Map<String, String>;
 typedef DynamicMap = Map<String, dynamic>;
