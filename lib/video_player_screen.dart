@@ -9,6 +9,8 @@ import 'package:youtube_player_iframe/youtube_player_iframe.dart';
 import 'course_data.dart';
 import 'main.dart';
 
+typedef DynamicMap = Map<String, dynamic>;
+
 class DeblevateStudioPlayerScreen extends StatefulWidget {
   final CourseItem course;
   final User user;
@@ -333,7 +335,7 @@ class _DeblevateStudioPlayerScreenState
                       stream: chatRef.orderByKey().onValue,
                       builder: (context, snap) {
                         final raw = snap.data?.snapshot.value;
-                        final List> msgs = [];
+                        final List<DynamicMap> msgs = [];
                         if (raw is Map) {
                           raw.forEach((k, v) {
                             if (v is Map) {
