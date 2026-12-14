@@ -783,18 +783,6 @@ class ProfileTab extends StatelessWidget {
             ],
           ),
         ),
-        const SizedBox(height: 16),
-        const ListTile(
-          tileColor: Color(0xFF12091E),
-          shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.all(Radius.circular(14))),
-          leading: Icon(Icons.security_rounded, color: Color(0xFF00C988)),
-          title: Text('Screen Protection Active',
-              style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
-          subtitle: Text(
-              'Screenshots & screen recording are blocked inside Deblevate.',
-              style: TextStyle(color: Colors.white60, fontSize: 12)),
-        ),
         const SizedBox(height: 12),
         ListTile(
           tileColor: const Color(0xFF12091E),
