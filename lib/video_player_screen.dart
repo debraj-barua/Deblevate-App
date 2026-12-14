@@ -6,6 +6,7 @@ import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_database/firebase_database.dart';
 import 'package:webview_flutter/webview_flutter.dart';
+import 'package:webview_flutter_android/webview_flutter_android.dart';
 import 'course_data.dart';
 import 'main.dart';
 
@@ -34,6 +35,7 @@ class _DeblevateStudioPlayerScreenState
   late final DatabaseReference _viewerRef;
   Timer? _hudHideTimer;
   Timer? _seekFeedbackTimer;
+  Timer? _bufferTimeoutTimer;
 
   int _activePlayableIndex = 0;
   bool _bridgeReady = false;
@@ -43,6 +45,7 @@ class _DeblevateStudioPlayerScreenState
   bool _showControls = true;
   bool _isDraggingSlider = false;
   String? _seekFeedbackText;
+  String? _playerErrorText;
 
   double _playbackSpeed = 1.0;
   String _selectedQuality = 'Auto';
@@ -102,9 +105,12 @@ class _DeblevateStudioPlayerScreenState
     _viewerRef.set(true);
     _viewerRef.onDisconnect().remove();
 
-    _videoWebController = WebViewController()
+    final controller = WebViewController()
       ..setJavaScriptMode(JavaScriptMode.unrestricted)
       ..setBackgroundColor(Colors.black)
+      ..setUserAgent(
+        'Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36',
+      )
       ..addJavaScriptChannel(
         'DeblevateBridge',
         onMessageReceived: _handlePlayerMessage,
@@ -120,17 +126,25 @@ class _DeblevateStudioPlayerScreenState
                 url.startsWith('https://www.youtube.com/s/player/') ||
                 url.startsWith('https://s.ytimg.com/') ||
                 url.startsWith('https://i.ytimg.com/') ||
-                url.startsWith('https://www.google.com/js/')) {
+                url.startsWith('https://www.google.com/js/') ||
+                url.startsWith('https://googleads.g.doubleclick.net/')) {
               return NavigationDecision.navigate;
             }
             return NavigationDecision.prevent;
           },
         ),
-      )
-      ..loadHtmlString(
-        _buildCleanEngineHtml(),
-        baseUrl: 'https://www.youtube-nocookie.com',
       );
+
+    if (controller.platform is AndroidWebViewController) {
+      final androidCtrl = controller.platform as AndroidWebViewController;
+      androidCtrl.setMediaPlaybackRequiresUserGesture(false);
+    }
+
+    _videoWebController = controller;
+    _videoWebController.loadHtmlString(
+      _buildCleanEngineHtml(),
+      baseUrl: 'https://www.youtube-nocookie.com',
+    );
 
     _loadModule(0);
   }
@@ -144,14 +158,14 @@ class _DeblevateStudioPlayerScreenState
   <style>
     * { margin: 0; padding: 0; box-sizing: border-box; }
     html, body { width: 100%; height: 100%; background: #000; overflow: hidden; }
-    #player { width: 100%; height: 100%; pointer-events: none; }
+    #yt-embed-box { width: 100%; height: 100%; }
   </style>
 </head>
 <body>
-  <div id="player"></div>
+  <div id="yt-embed-box"></div>
   <script src="https://www.youtube.com/iframe_api"></script>
   <script>
-    var player = null;
+    var ytPlayer = null;
     var isReady = false;
     var queuedId = '';
 
@@ -162,10 +176,11 @@ class _DeblevateStudioPlayerScreenState
     }
 
     function onYouTubeIframeAPIReady() {
-      player = new YT.Player('player', {
+      ytPlayer = new YT.Player('yt-embed-box', {
         width: '100%',
         height: '100%',
         videoId: queuedId || '',
+        host: 'https://www.youtube-nocookie.com',
         playerVars: {
           autoplay: 1,
           controls: 0,
@@ -198,66 +213,71 @@ class _DeblevateStudioPlayerScreenState
 
     function loadVideo(id) {
       queuedId = id || '';
-      if (isReady && player && typeof player.loadVideoById === 'function') {
+      if (isReady && ytPlayer && typeof ytPlayer.loadVideoById === 'function') {
         if (queuedId) {
-          player.setPlaybackRate(1.0);
-          player.loadVideoById(queuedId);
-          player.playVideo();
+          ytPlayer.setPlaybackRate(1.0);
+          ytPlayer.loadVideoById(queuedId);
+          ytPlayer.playVideo();
         } else {
-          player.stopVideo();
+          ytPlayer.stopVideo();
         }
       }
     }
 
     function playVideo() {
-      if (isReady && player && typeof player.playVideo === 'function') {
-        player.playVideo();
+      if (isReady && ytPlayer && typeof ytPlayer.playVideo === 'function') {
+        ytPlayer.playVideo();
+        setTimeout(function() {
+          if (ytPlayer.getPlayerState && ytPlayer.getPlayerState() !== 1) {
+            ytPlayer.playVideo();
+          }
+        }, 300);
       }
     }
 
     function pauseVideo() {
-      if (isReady && player && typeof player.pauseVideo === 'function') {
-        player.pauseVideo();
+      if (isReady && ytPlayer && typeof ytPlayer.pauseVideo === 'function') {
+        ytPlayer.pauseVideo();
       }
     }
 
     function stopVideo() {
-      if (isReady && player && typeof player.stopVideo === 'function') {
-        player.stopVideo();
+      if (isReady && ytPlayer && typeof ytPlayer.stopVideo === 'function') {
+        ytPlayer.stopVideo();
       }
     }
 
     function seekToSec(sec) {
-      if (isReady && player && typeof player.seekTo === 'function') {
-        player.seekTo(sec, true);
+      if (isReady && ytPlayer && typeof ytPlayer.seekTo === 'function') {
+        ytPlayer.seekTo(sec, true);
       }
     }
 
     function setSpeed(rate) {
-      if (isReady && player && typeof player.setPlaybackRate === 'function') {
-        player.setPlaybackRate(rate);
+      if (isReady && ytPlayer && typeof ytPlayer.setPlaybackRate === 'function') {
+        ytPlayer.setPlaybackRate(rate);
       }
     }
 
     function setQuality(q) {
       var map = { '1080p': 'hd1080', '720p': 'hd720', '480p': 'large', '360p': 'medium', 'Auto': 'default' };
       var target = map[q] || 'default';
-      if (isReady && player) {
+      if (isReady && ytPlayer) {
         try {
-          if (typeof player.setPlaybackQualityRange === 'function') {
-            player.setPlaybackQualityRange(target, target);
+          if (typeof ytPlayer.setPlaybackQualityRange === 'function') {
+            ytPlayer.setPlaybackQualityRange(target, target);
           }
-          if (typeof player.setPlaybackQuality === 'function') {
-            player.setPlaybackQuality(target);
+          if (typeof ytPlayer.setPlaybackQuality === 'function') {
+            ytPlayer.setPlaybackQuality(target);
           }
         } catch (e) {}
       }
     }
 
     setInterval(function() {
-      if (isReady && player && typeof player.getCurrentTime === 'function') {
-        var cur = player.getCurrentTime() || 0;
-        var dur = player.getDuration() || 0;
+      if (isReady && ytPlayer && typeof ytPlayer.getCurrentTime === 'function') {
+        var cur = ytPlayer.getCurrentTime() || 0;
+        var dur = ytPlayer.getDuration() || 0;
         sendMsg({ type: 'time', current: cur, duration: dur });
       }
     }, 350);
@@ -265,6 +285,18 @@ class _DeblevateStudioPlayerScreenState
 </body>
 </html>
 ''';
+  }
+
+  void _startBufferWatchdog() {
+    _bufferTimeoutTimer?.cancel();
+    _bufferTimeoutTimer = Timer(const Duration(seconds: 10), () {
+      if (mounted && _isBuffering && !_isPlaying) {
+        setState(() {
+          _isBuffering = false;
+          _showControls = true;
+        });
+      }
+    });
   }
 
   void _handlePlayerMessage(JavaScriptMessage message) {
@@ -280,20 +312,38 @@ class _DeblevateStudioPlayerScreenState
             'loadVideo(${jsonEncode(_pendingVideoId)});',
           );
         }
+      } else if (type == 'error') {
+        _bufferTimeoutTimer?.cancel();
+        final code = (data['code'] as num?)?.toInt() ?? 0;
+        setState(() {
+          _isPlaying = false;
+          _isBuffering = false;
+          _showControls = true;
+          _playerErrorText =
+              'ভিডিওটি লোড করা যায়নি (Error $code)। ইন্টারনেট চেক করে Retry দিন।';
+        });
       } else if (type == 'state') {
         final state = (data['state'] as num?)?.toInt() ?? -1;
         setState(() {
           if (state == 1) {
+            _bufferTimeoutTimer?.cancel();
+            _playerErrorText = null;
             _isPlaying = true;
             _isBuffering = false;
             _scheduleHudHide();
           } else if (state == 2 || state == 0) {
+            _bufferTimeoutTimer?.cancel();
             _isPlaying = false;
             _isBuffering = false;
             _showControls = true;
             _hudHideTimer?.cancel();
           } else if (state == 3) {
             _isBuffering = true;
+            _startBufferWatchdog();
+          } else if (state == 5 || state == -1) {
+            _bufferTimeoutTimer?.cancel();
+            _isBuffering = false;
+            _showControls = true;
           }
         });
       } else if (type == 'time') {
@@ -356,6 +406,7 @@ class _DeblevateStudioPlayerScreenState
       _isPlaying = false;
       _isBuffering = !isSlideOnly;
       _showControls = true;
+      _playerErrorText = null;
       _currentSeconds = 0;
       _totalSeconds = 0;
       _lastSavedSecond = -1;
@@ -363,6 +414,10 @@ class _DeblevateStudioPlayerScreenState
       _showResumeBanner = false;
       _showSlideViewer = isSlideOnly && sheet.isNotEmpty;
     });
+
+    if (!isSlideOnly) {
+      _startBufferWatchdog();
+    }
 
     if (sheet.isNotEmpty && !sheet.contains('/folders/')) {
       final previewUrl =
@@ -420,11 +475,19 @@ class _DeblevateStudioPlayerScreenState
       await _videoWebController.runJavaScript('pauseVideo();');
     } else {
       setState(() {
-        _isPlaying = true;
+        _playerErrorText = null;
+        _isBuffering = true;
         _showControls = true;
       });
-      _scheduleHudHide();
-      await _videoWebController.runJavaScript('playVideo();');
+      _startBufferWatchdog();
+      if (!_bridgeReady && _pendingVideoId.isNotEmpty) {
+        await _videoWebController.loadHtmlString(
+          _buildCleanEngineHtml(),
+          baseUrl: 'https://www.youtube-nocookie.com',
+        );
+      } else {
+        await _videoWebController.runJavaScript('playVideo();');
+      }
     }
   }
 
@@ -928,6 +991,7 @@ class _DeblevateStudioPlayerScreenState
   void dispose() {
     _hudHideTimer?.cancel();
     _seekFeedbackTimer?.cancel();
+    _bufferTimeoutTimer?.cancel();
     _viewerRef.remove();
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);
@@ -957,9 +1021,40 @@ class _DeblevateStudioPlayerScreenState
                 AbsorbPointer(
                   child: WebViewWidget(controller: _videoWebController),
                 ),
-                if (_isBuffering)
+                if (_isBuffering && _playerErrorText == null)
                   const Center(
                     child: CircularProgressIndicator(color: Color(0xFF00C988)),
+                  ),
+                if (_playerErrorText != null)
+                  Container(
+                    color: Colors.black87,
+                    padding: const EdgeInsets.all(16),
+                    child: Center(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            _playerErrorText!,
+                            textAlign: TextAlign.center,
+                            style: const TextStyle(
+                              color: Colors.amberAccent,
+                              fontSize: 13,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          const SizedBox(height: 10),
+                          ElevatedButton.icon(
+                            onPressed: () => _loadModule(_activePlayableIndex),
+                            icon: const Icon(Icons.refresh_rounded, size: 18),
+                            label: const Text('Retry'),
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: const Color(0xFF00C988),
+                              foregroundColor: Colors.black,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
                   ),
                 if (_seekFeedbackText != null)
                   Center(
@@ -981,191 +1076,195 @@ class _DeblevateStudioPlayerScreenState
                       ),
                     ),
                   ),
-                IgnorePointer(
-                  ignoring: !_showControls,
-                  child: AnimatedOpacity(
-                    opacity: _showControls ? 1.0 : 0.0,
-                    duration: const Duration(milliseconds: 220),
-                    child: Container(
-                      decoration: const BoxDecoration(
-                        gradient: LinearGradient(
-                          begin: Alignment.topCenter,
-                          end: Alignment.bottomCenter,
-                          colors: [
-                            Colors.black87,
-                            Colors.black26,
-                            Colors.black26,
-                            Colors.black87,
-                          ],
-                          stops: [0.0, 0.25, 0.72, 1.0],
+                if (_playerErrorText == null)
+                  IgnorePointer(
+                    ignoring: !_showControls,
+                    child: AnimatedOpacity(
+                      opacity: _showControls ? 1.0 : 0.0,
+                      duration: const Duration(milliseconds: 220),
+                      child: Container(
+                        decoration: const BoxDecoration(
+                          gradient: LinearGradient(
+                            begin: Alignment.topCenter,
+                            end: Alignment.bottomCenter,
+                            colors: [
+                              Colors.black87,
+                              Colors.black26,
+                              Colors.black26,
+                              Colors.black87,
+                            ],
+                            stops: [0.0, 0.25, 0.72, 1.0],
+                          ),
                         ),
-                      ),
-                      child: SafeArea(
-                        top: _isFullScreen,
-                        bottom: _isFullScreen,
-                        child: Column(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          children: [
-                            Padding(
-                              padding: const EdgeInsets.symmetric(
-                                  horizontal: 10, vertical: 6),
-                              child: Row(
-                                children: [
-                                  if (_isFullScreen) ...[
-                                    IconButton(
-                                      icon: const Icon(
-                                        Icons.arrow_back_rounded,
-                                        color: Colors.white,
-                                      ),
-                                      onPressed: _handleBackNavigation,
-                                    ),
-                                    Expanded(
-                                      child: Text(
-                                        _currentModule.title,
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: const TextStyle(
+                        child: SafeArea(
+                          top: _isFullScreen,
+                          bottom: _isFullScreen,
+                          child: Column(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              Padding(
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 10, vertical: 6),
+                                child: Row(
+                                  children: [
+                                    if (_isFullScreen) ...[
+                                      IconButton(
+                                        icon: const Icon(
+                                          Icons.arrow_back_rounded,
                                           color: Colors.white,
-                                          fontWeight: FontWeight.bold,
-                                          fontSize: 14,
+                                        ),
+                                        onPressed: _handleBackNavigation,
+                                      ),
+                                      Expanded(
+                                        child: Text(
+                                          _currentModule.title,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: const TextStyle(
+                                            color: Colors.white,
+                                            fontWeight: FontWeight.bold,
+                                            fontSize: 14,
+                                          ),
+                                        ),
+                                      ),
+                                    ] else
+                                      const Spacer(),
+                                    InkWell(
+                                      onTap: _openPlayerSettingsSheet,
+                                      borderRadius: BorderRadius.circular(20),
+                                      child: Container(
+                                        padding: const EdgeInsets.symmetric(
+                                            horizontal: 10, vertical: 5),
+                                        decoration: BoxDecoration(
+                                          color: Colors.black54,
+                                          borderRadius:
+                                              BorderRadius.circular(20),
+                                          border:
+                                              Border.all(color: Colors.white24),
+                                        ),
+                                        child: Row(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            const Icon(Icons.tune_rounded,
+                                                size: 14,
+                                                color: Color(0xFF00C988)),
+                                            const SizedBox(width: 5),
+                                            Text(
+                                              '${_playbackSpeed}x • $_selectedQuality',
+                                              style: const TextStyle(
+                                                color: Colors.white,
+                                                fontSize: 11,
+                                                fontWeight: FontWeight.bold,
+                                              ),
+                                            ),
+                                          ],
                                         ),
                                       ),
                                     ),
-                                  ] else
-                                    const Spacer(),
-                                  InkWell(
-                                    onTap: _openPlayerSettingsSheet,
-                                    borderRadius: BorderRadius.circular(20),
-                                    child: Container(
-                                      padding: const EdgeInsets.symmetric(
-                                          horizontal: 10, vertical: 5),
-                                      decoration: BoxDecoration(
-                                        color: Colors.black54,
-                                        borderRadius: BorderRadius.circular(20),
-                                        border:
-                                            Border.all(color: Colors.white24),
-                                      ),
-                                      child: Row(
-                                        mainAxisSize: MainAxisSize.min,
-                                        children: [
-                                          const Icon(Icons.tune_rounded,
-                                              size: 14,
-                                              color: Color(0xFF00C988)),
-                                          const SizedBox(width: 5),
-                                          Text(
-                                            '${_playbackSpeed}x • $_selectedQuality',
-                                            style: const TextStyle(
-                                              color: Colors.white,
-                                              fontSize: 11,
-                                              fontWeight: FontWeight.bold,
-                                            ),
-                                          ),
-                                        ],
-                                      ),
-                                    ),
-                                  ),
-                                ],
+                                  ],
+                                ),
                               ),
-                            ),
-                            Row(
-                              mainAxisAlignment: MainAxisAlignment.center,
-                              children: [
-                                _hudCircleButton(
-                                  icon: Icons.replay_5_rounded,
-                                  size: 44,
-                                  onTap: () => _skipBy(-5),
-                                ),
-                                const SizedBox(width: 28),
-                                _hudCircleButton(
-                                  icon: _isPlaying
-                                      ? Icons.pause_rounded
-                                      : Icons.play_arrow_rounded,
-                                  size: 58,
-                                  isPrimary: true,
-                                  onTap: _togglePlayPause,
-                                ),
-                                const SizedBox(width: 28),
-                                _hudCircleButton(
-                                  icon: Icons.forward_5_rounded,
-                                  size: 44,
-                                  onTap: () => _skipBy(5),
-                                ),
-                              ],
-                            ),
-                            Padding(
-                              padding: const EdgeInsets.fromLTRB(12, 0, 6, 4),
-                              child: Row(
+                              Row(
+                                mainAxisAlignment: MainAxisAlignment.center,
                                 children: [
-                                  Text(
-                                    _formatDuration(_currentSeconds),
-                                    style: const TextStyle(
-                                      color: Colors.white,
-                                      fontSize: 11,
-                                      fontWeight: FontWeight.w600,
-                                    ),
+                                  _hudCircleButton(
+                                    icon: Icons.replay_5_rounded,
+                                    size: 44,
+                                    onTap: () => _skipBy(-5),
                                   ),
-                                  Expanded(
-                                    child: SliderTheme(
-                                      data: SliderTheme.of(context).copyWith(
-                                        thumbShape:
-                                            const RoundSliderThumbShape(
-                                                enabledThumbRadius: 6),
-                                        overlayShape:
-                                            const RoundSliderOverlayShape(
-                                                overlayRadius: 12),
-                                        trackHeight: 3,
-                                      ),
-                                      child: Slider(
-                                        value: sliderVal,
-                                        min: 0,
-                                        max: maxSlider,
-                                        activeColor: const Color(0xFF00C988),
-                                        inactiveColor: Colors.white30,
-                                        onChangeStart: (_) {
-                                          _hudHideTimer?.cancel();
-                                          setState(
-                                              () => _isDraggingSlider = true);
-                                        },
-                                        onChanged: (val) {
-                                          setState(
-                                              () => _currentSeconds = val);
-                                        },
-                                        onChangeEnd: (val) async {
-                                          setState(
-                                              () => _isDraggingSlider = false);
-                                          await _videoWebController
-                                              .runJavaScript('seekToSec($val);');
-                                          if (_isPlaying) _scheduleHudHide();
-                                        },
-                                      ),
-                                    ),
+                                  const SizedBox(width: 28),
+                                  _hudCircleButton(
+                                    icon: _isPlaying
+                                        ? Icons.pause_rounded
+                                        : Icons.play_arrow_rounded,
+                                    size: 58,
+                                    isPrimary: true,
+                                    onTap: _togglePlayPause,
                                   ),
-                                  Text(
-                                    _formatDuration(_totalSeconds),
-                                    style: const TextStyle(
-                                      color: Colors.white70,
-                                      fontSize: 11,
-                                    ),
-                                  ),
-                                  IconButton(
-                                    icon: Icon(
-                                      _isFullScreen
-                                          ? Icons.fullscreen_exit_rounded
-                                          : Icons.fullscreen_rounded,
-                                      color: Colors.white,
-                                      size: 22,
-                                    ),
-                                    onPressed: _toggleFullScreen,
+                                  const SizedBox(width: 28),
+                                  _hudCircleButton(
+                                    icon: Icons.forward_5_rounded,
+                                    size: 44,
+                                    onTap: () => _skipBy(5),
                                   ),
                                 ],
                               ),
-                            ),
-                          ],
+                              Padding(
+                                padding:
+                                    const EdgeInsets.fromLTRB(12, 0, 6, 4),
+                                child: Row(
+                                  children: [
+                                    Text(
+                                      _formatDuration(_currentSeconds),
+                                      style: const TextStyle(
+                                        color: Colors.white,
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                    Expanded(
+                                      child: SliderTheme(
+                                        data: SliderTheme.of(context).copyWith(
+                                          thumbShape:
+                                              const RoundSliderThumbShape(
+                                                  enabledThumbRadius: 6),
+                                          overlayShape:
+                                              const RoundSliderOverlayShape(
+                                                  overlayRadius: 12),
+                                          trackHeight: 3,
+                                        ),
+                                        child: Slider(
+                                          value: sliderVal,
+                                          min: 0,
+                                          max: maxSlider,
+                                          activeColor: const Color(0xFF00C988),
+                                          inactiveColor: Colors.white30,
+                                          onChangeStart: (_) {
+                                            _hudHideTimer?.cancel();
+                                            setState(() =>
+                                                _isDraggingSlider = true);
+                                          },
+                                          onChanged: (val) {
+                                            setState(
+                                                () => _currentSeconds = val);
+                                          },
+                                          onChangeEnd: (val) async {
+                                            setState(() =>
+                                                _isDraggingSlider = false);
+                                            await _videoWebController
+                                                .runJavaScript(
+                                                    'seekToSec($val);');
+                                            if (_isPlaying) _scheduleHudHide();
+                                          },
+                                        ),
+                                      ),
+                                    ),
+                                    Text(
+                                      _formatDuration(_totalSeconds),
+                                      style: const TextStyle(
+                                        color: Colors.white70,
+                                        fontSize: 11,
+                                      ),
+                                    ),
+                                    IconButton(
+                                      icon: Icon(
+                                        _isFullScreen
+                                            ? Icons.fullscreen_exit_rounded
+                                            : Icons.fullscreen_rounded,
+                                        color: Colors.white,
+                                        size: 22,
+                                      ),
+                                      onPressed: _toggleFullScreen,
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
                       ),
                     ),
                   ),
-                ),
               ],
             ),
           ),
