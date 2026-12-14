@@ -15,6 +15,14 @@
       },
       "oauth_client": [
         {
+          "client_id": "475175725126-280nhfn2v046lhtl65365b8igciumqhi.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.deblevate.deblevate_app",
+            "certificate_hash": "2627ea8aad77a015f2d70e54ec43370442106c5a"
+          }
+        },
+        {
           "client_id": "475175725126-nkv2rviq1md7f5cijjublhprniiqg5jg.apps.googleusercontent.com",
           "client_type": 3
         }
