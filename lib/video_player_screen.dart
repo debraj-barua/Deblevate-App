@@ -37,10 +37,9 @@ class _DeblevateVideoPlayerScreenState
     super.initState();
     _playbackSpeed = 1.0;
 
-    _controller = YoutubePlayerController.fromVideoId(
-      videoId: widget.videoId,
-      autoPlay: true,
+    _controller = YoutubePlayerController(
       params: const YoutubePlayerParams(
+        origin: 'https://www.youtube-nocookie.com',
         showControls: false,
         showFullscreenButton: false,
         strictRelatedVideos: true,
@@ -48,6 +47,8 @@ class _DeblevateVideoPlayerScreenState
         enableCaption: true,
       ),
     );
+
+    _controller.loadVideoById(videoId: widget.videoId);
 
     _playerSub = _controller.stream.listen((value) {
       if (!mounted) return;
@@ -57,6 +58,7 @@ class _DeblevateVideoPlayerScreenState
       setState(() {
         _isPlaying = playing;
         if (ready) _isReady = true;
+        if (!playing && ready) _showControls = true;
       });
     });
 
@@ -135,6 +137,8 @@ class _DeblevateVideoPlayerScreenState
 
   @override
   Widget build(BuildContext context) {
+    final showPauseCover = _isReady && !_isPlaying;
+
     return Scaffold(
       appBar: _isFullScreen
           ? null
@@ -164,8 +168,8 @@ class _DeblevateVideoPlayerScreenState
                       behavior: HitTestBehavior.opaque,
                       onTap: () =>
                           setState(() => _showControls = !_showControls),
-                      child: _showControls
-                          ? _buildControlsOverlay()
+                      child: (_showControls || showPauseCover)
+                          ? _buildControlsOverlay(showPauseCover)
                           : const SizedBox.expand(),
                     ),
                   ),
@@ -196,12 +200,12 @@ class _DeblevateVideoPlayerScreenState
     );
   }
 
-  Widget _buildControlsOverlay() {
+  Widget _buildControlsOverlay(bool isPausedCover) {
     final maxSlider = _totalSeconds > 0 ? _totalSeconds : 1.0;
     final currentSlider = _currentSeconds.clamp(0.0, maxSlider);
 
     return Container(
-      color: Colors.black45,
+      color: isPausedCover ? Colors.black87 : Colors.black45,
       child: Column(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
@@ -294,4 +298,3 @@ class _DeblevateVideoPlayerScreenState
     );
   }
 }
-// END OF VIDEO PLAYER
