@@ -25,8 +25,62 @@ jobs:
       - name: Generate Android Folder
         run: flutter create --org com.deblevate --project-name deblevate_app --platforms android .
 
-      - name: Add Internet Permission
-        run: sed -i 's/<application/<uses-permission android:name="android.permission.INTERNET"\/>\n    <application/' android/app/src/main/AndroidManifest.xml
+      - name: Add Permissions, FLAG_SECURE and Native PDF Downloader
+        run: |
+          sed -i 's/<application/<uses-permission android:name="android.permission.INTERNET"\/>\n    <application/' android/app/src/main/AndroidManifest.xml
+          cat << 'EOF' > android/app/src/main/kotlin/com/deblevate/deblevate_app/MainActivity.kt
+          package com.deblevate.deblevate_app
+
+          import android.app.DownloadManager
+          import android.content.Context
+          import android.net.Uri
+          import android.os.Bundle
+          import android.os.Environment
+          import android.view.WindowManager
+          import io.flutter.embedding.android.FlutterActivity
+          import io.flutter.embedding.engine.FlutterEngine
+          import io.flutter.plugin.common.MethodChannel
+
+          class MainActivity : FlutterActivity() {
+              private val CHANNEL = "com.deblevate.deblevate_app/downloader"
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+              }
+
+              override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+                  super.configureFlutterEngine(flutterEngine)
+                  MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL).setMethodCallHandler { call, result ->
+                      if (call.method == "downloadPdf") {
+                          val url = call.argument<String>("url")
+                          val fileName = call.argument<String>("fileName") ?: "Deblevate_Note.pdf"
+                          if (url.isNullOrEmpty()) {
+                              result.error("INVALID_URL", "URL is empty", null)
+                              return@setMethodCallHandler
+                          }
+                          try {
+                              val request = DownloadManager.Request(Uri.parse(url))
+                                  .setTitle(fileName)
+                                  .setDescription("Downloading Deblevate Study Note...")
+                                  .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                                  .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName)
+                                  .setAllowedOverMetered(true)
+                                  .setAllowedOverRoaming(true)
+
+                              val dm = getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+                              val downloadId = dm.enqueue(request)
+                              result.success(downloadId.toString())
+                          } catch (e: Exception) {
+                              result.error("DOWNLOAD_FAILED", e.message, null)
+                          }
+                      } else {
+                          result.notImplemented()
+                      }
+                  }
+              }
+          }
+          EOF
 
       - name: Setup Fixed RSA Debug Keystore
         run: |
@@ -139,9 +193,6 @@ jobs:
 
       - name: Build APK
         run: flutter build apk --release --dart-define=TG_BOT_TOKEN=${{ secrets.TG_BOT_TOKEN }}
-
-      - name: Print Signing SHA-1 for Firebase
-        run: keytool -list -v -keystore ~/.android/debug.keystore -alias androiddebugkey -storepass android -keypass android | grep SHA1 || true
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
