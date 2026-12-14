@@ -1,5 +1,5 @@
 name: deblevate_app
-description: Deblevate Native Learning Platform
+description: Deblevate's Dream Edtech | Premium
 publish_to: 'none'
 version: 1.0.0+1
 
@@ -16,6 +16,7 @@ dependencies:
   google_sign_in: any
   http: any
   youtube_player_iframe: any
+  webview_flutter: any
 
 dev_dependencies:
   flutter_test:
