@@ -1,11 +1,11 @@
 import 'dart:async';
+import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_database/firebase_database.dart';
 import 'package:webview_flutter/webview_flutter.dart';
-import 'package:youtube_player_iframe/youtube_player_iframe.dart';
 import 'course_data.dart';
 import 'main.dart';
 
@@ -30,19 +30,14 @@ class DeblevateStudioPlayerScreen extends StatefulWidget {
 
 class _DeblevateStudioPlayerScreenState
     extends State<DeblevateStudioPlayerScreen> {
-  late final YoutubePlayerController _controller;
+  late final WebViewController _videoWebController;
   late final DatabaseReference _viewerRef;
-  Timer? _progressTimer;
 
   int _activePlayableIndex = 0;
-  bool _isPlaying = false;
-  bool _userPaused = false;
-  bool _isReady = false;
-  double _playbackSpeed = 1.0;
+  bool _bridgeReady = false;
+  String _pendingVideoId = '';
   bool _isFullScreen = false;
-  double _currentSeconds = 0;
-  double _totalSeconds = 0;
-  double _lastPolledSeconds = -1;
+  int _lastSavedSecond = -1;
   double _pendingResumeSeconds = 0;
   bool _showResumeBanner = false;
   bool _showSlideViewer = false;
@@ -90,52 +85,304 @@ class _DeblevateStudioPlayerScreenState
   @override
   void initState() {
     super.initState();
-    _controller = YoutubePlayerController(
-      params: const YoutubePlayerParams(
-        origin: 'https://www.youtube-nocookie.com',
-        showControls: false,
-        showFullscreenButton: false,
-        strictRelatedVideos: true,
-        playsInline: true,
-        enableCaption: true,
-      ),
-    );
 
     _viewerRef =
         _dbRef('live_viewers/${widget.course.key}/${widget.user.uid}');
     _viewerRef.set(true);
     _viewerRef.onDisconnect().remove();
 
+    _videoWebController = WebViewController()
+      ..setJavaScriptMode(JavaScriptMode.unrestricted)
+      ..setBackgroundColor(Colors.black)
+      ..addJavaScriptChannel(
+        'DeblevateBridge',
+        onMessageReceived: _handlePlayerMessage,
+      )
+      ..setNavigationDelegate(
+        NavigationDelegate(
+          onNavigationRequest: (NavigationRequest request) {
+            final url = request.url.toLowerCase();
+            if (url.startsWith('about:blank') ||
+                url.startsWith('https://www.youtube-nocookie.com') ||
+                url.startsWith('https://www.youtube.com/embed/') ||
+                url.startsWith('https://www.youtube.com/iframe_api') ||
+                url.startsWith('https://www.youtube.com/s/player/') ||
+                url.startsWith('https://s.ytimg.com/') ||
+                url.startsWith('https://i.ytimg.com/') ||
+                url.startsWith('https://www.google.com/js/') ||
+                url.startsWith('https://cdn.plyr.io/')) {
+              return NavigationDecision.navigate;
+            }
+            return NavigationDecision.prevent;
+          },
+        ),
+      )
+      ..loadHtmlString(
+        _buildPlyrHtml(),
+        baseUrl: 'https://www.youtube-nocookie.com',
+      );
+
     _loadModule(0);
+  }
 
-    _progressTimer =
-        Timer.periodic(const Duration(milliseconds: 500), (_) async {
-      if (!mounted) return;
-      final vid = _currentModule.videoId.trim();
-      if (vid.isEmpty) return;
+  String _buildPlyrHtml() {
+    return r'''
+<!DOCTYPE html>
+<html>
+<head>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <link rel="stylesheet" href="https://cdn.plyr.io/3.7.8/plyr.css" />
+  <style>
+    :root {
+      --plyr-color-main: #00c988;
+      --plyr-video-control-color: #ffffff;
+      --plyr-video-control-background-hover: rgba(0, 201, 136, 0.35);
+      --plyr-menu-background: rgba(15, 8, 25, 0.98);
+      --plyr-menu-color: #ffffff;
+      --plyr-range-thumb-background: #00c988;
+      --plyr-range-fill-background: #00c988;
+    }
+    * { margin: 0; padding: 0; box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    html, body, #player-container, .plyr { width: 100%; height: 100%; background: #000; overflow: hidden; }
+    .plyr__video-wrapper iframe { pointer-events: none !important; }
+    .plyr__video-wrapper::after { content: ''; position: absolute; inset: 0; z-index: 1; background: transparent; pointer-events: none; }
+    .plyr__controls, .plyr__control--overlaid { z-index: 3 !important; }
+    .plyr__control--overlaid {
+      background: #00c988 !important;
+      color: #000 !important;
+      width: 56px !important;
+      height: 56px !important;
+    }
+    .plyr__control--overlaid svg { fill: #000 !important; }
+    .plyr-seek-symbol-btn {
+      background: transparent;
+      border: none;
+      color: #fff;
+      cursor: pointer;
+      width: 30px;
+      height: 30px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      border-radius: 50%;
+      font-size: 1.15rem;
+      flex-shrink: 0;
+    }
+    .plyr-seek-symbol-btn:active { color: #00c988; transform: scale(1.1); }
+  </style>
+</head>
+<body>
+  <div id="player-container"></div>
+  <script src="https://cdn.plyr.io/3.7.8/plyr.polyfilled.js"></script>
+  <script>
+    var plyrInstance = null;
 
+    function sendMsg(obj) {
+      if (window.DeblevateBridge) {
+        DeblevateBridge.postMessage(JSON.stringify(obj));
+      }
+    }
+
+    function changeYouTubeQuality(q) {
+      var qMap = { 1080: 'hd1080', 720: 'hd720', 480: 'large', 360: 'medium' };
+      var target = qMap[q] || 'default';
       try {
-        final pos = await _controller.currentTime;
-        final dur = await _controller.duration;
-        if (!mounted) return;
+        if (plyrInstance && plyrInstance.embed) {
+          var yt = plyrInstance.embed;
+          if (typeof yt.setPlaybackQualityRange === 'function') yt.setPlaybackQualityRange(target, target);
+          if (typeof yt.setPlaybackQuality === 'function') yt.setPlaybackQuality(target);
+        }
+      } catch (e) {}
+    }
 
-        final advancing = pos > _lastPolledSeconds + 0.05;
-        _lastPolledSeconds = pos;
+    function injectSkipButtons() {
+      if (!plyrInstance || !plyrInstance.elements || !plyrInstance.elements.container) return;
+      var playBtn = plyrInstance.elements.container.querySelector('[data-plyr="play"]');
+      if (playBtn && !document.getElementById('customSeekBack')) {
+        var backBtn = document.createElement('button');
+        backBtn.id = 'customSeekBack';
+        backBtn.className = 'plyr-seek-symbol-btn';
+        backBtn.innerHTML = '⟲';
+        backBtn.onclick = function(e) {
+          e.stopPropagation();
+          plyrInstance.currentTime = Math.max(0, plyrInstance.currentTime - 5);
+        };
 
-        setState(() {
-          if (dur > 0) _isReady = true;
-          _currentSeconds = pos;
-          _totalSeconds = dur;
-          if (!_userPaused && advancing) {
-            _isPlaying = true;
-          }
+        var fwdBtn = document.createElement('button');
+        fwdBtn.id = 'customSeekFwd';
+        fwdBtn.className = 'plyr-seek-symbol-btn';
+        fwdBtn.innerHTML = '⟳';
+        fwdBtn.onclick = function(e) {
+          e.stopPropagation();
+          plyrInstance.currentTime = Math.min(plyrInstance.duration || 0, plyrInstance.currentTime + 5);
+        };
+
+        playBtn.parentNode.insertBefore(backBtn, playBtn);
+        playBtn.parentNode.insertBefore(fwdBtn, playBtn.nextSibling);
+      }
+    }
+
+    function initOrSwitchVideo(id) {
+      var container = document.getElementById('player-container');
+      if (!id) {
+        if (plyrInstance) {
+          try { plyrInstance.stop(); } catch (e) {}
+        }
+        return;
+      }
+
+      if (!plyrInstance) {
+        container.innerHTML = '<div id="player" data-plyr-provider="youtube" data-plyr-embed-id="' + id + '"></div>';
+        plyrInstance = new Plyr('#player', {
+          youtube: {
+            noCookie: true,
+            rel: 0,
+            showinfo: 0,
+            iv_load_policy: 3,
+            modestbranding: 1,
+            playsinline: 1,
+            enablejsapi: 1
+          },
+          controls: [
+            'play-large',
+            'play',
+            'progress',
+            'current-time',
+            'duration',
+            'mute',
+            'volume',
+            'settings',
+            'fullscreen'
+          ],
+          settings: ['quality', 'speed'],
+          quality: {
+            default: 1080,
+            options: [1080, 720, 480, 360],
+            forced: true,
+            onChange: function(q) { changeYouTubeQuality(q); }
+          },
+          speed: {
+            selected: 1,
+            options: [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2]
+          },
+          fullscreen: { enabled: true, fallback: true, iosNative: false }
         });
 
-        if (pos > 5 && pos.floor() % 5 == 0) {
-          _dbRef('users_metadata/${widget.user.uid}/progress/$vid').set(pos);
-        }
-      } catch (_) {}
+        plyrInstance.on('ready', function() {
+          plyrInstance.volume = 1.0;
+          plyrInstance.muted = false;
+          injectSkipButtons();
+          changeYouTubeQuality(1080);
+          setTimeout(function() { plyrInstance.play(); }, 250);
+        });
+
+        plyrInstance.on('play', function() {
+          if (plyrInstance.volume < 0.95) plyrInstance.volume = 1.0;
+        });
+
+        plyrInstance.on('enterfullscreen', function() {
+          sendMsg({ type: 'fullscreen', value: true });
+        });
+
+        plyrInstance.on('exitfullscreen', function() {
+          sendMsg({ type: 'fullscreen', value: false });
+        });
+      } else {
+        plyrInstance.source = {
+          type: 'video',
+          sources: [{ src: id, provider: 'youtube' }]
+        };
+        setTimeout(function() {
+          plyrInstance.volume = 1.0;
+          plyrInstance.muted = false;
+          changeYouTubeQuality(1080);
+          plyrInstance.play();
+        }, 350);
+      }
+    }
+
+    function resumeAt(sec) {
+      if (plyrInstance) {
+        plyrInstance.muted = false;
+        plyrInstance.volume = 1.0;
+        plyrInstance.currentTime = sec;
+        plyrInstance.play();
+      }
+    }
+
+    function exitFsIfActive() {
+      if (plyrInstance && plyrInstance.fullscreen && plyrInstance.fullscreen.active) {
+        plyrInstance.fullscreen.exit();
+      }
+    }
+
+    function stopAll() {
+      if (plyrInstance) {
+        try { plyrInstance.stop(); } catch (e) {}
+      }
+    }
+
+    setInterval(function() {
+      if (plyrInstance && plyrInstance.playing) {
+        sendMsg({ type: 'time', current: plyrInstance.currentTime || 0 });
+      }
+    }, 1000);
+
+    window.addEventListener('load', function() {
+      sendMsg({ type: 'bridge_ready' });
     });
+  </script>
+</body>
+</html>
+''';
+  }
+
+  void _handlePlayerMessage(JavaScriptMessage message) {
+    if (!mounted) return;
+    try {
+      final data = jsonDecode(message.message) as Map<String, dynamic>;
+      final type = data['type'];
+
+      if (type == 'bridge_ready') {
+        _bridgeReady = true;
+        if (_pendingVideoId.isNotEmpty) {
+          _videoWebController.runJavaScript(
+            'initOrSwitchVideo(${jsonEncode(_pendingVideoId)});',
+          );
+        }
+      } else if (type == 'fullscreen') {
+        final shouldFs = data['value'] == true;
+        _setFullScreenState(shouldFs);
+      } else if (type == 'time') {
+        final cur = (data['current'] as num?)?.toDouble() ?? 0;
+        final vid = _currentModule.videoId.trim();
+        final secInt = cur.floor();
+        if (vid.isNotEmpty &&
+            secInt > 5 &&
+            secInt % 5 == 0 &&
+            secInt != _lastSavedSecond) {
+          _lastSavedSecond = secInt;
+          _dbRef('users_metadata/${widget.user.uid}/progress/$vid').set(cur);
+        }
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _setFullScreenState(bool enable) async {
+    if (_isFullScreen == enable) return;
+    setState(() => _isFullScreen = enable);
+    if (enable) {
+      await SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
+      await SystemChrome.setPreferredOrientations([
+        DeviceOrientation.landscapeLeft,
+        DeviceOrientation.landscapeRight,
+      ]);
+    } else {
+      await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+      await SystemChrome.setPreferredOrientations([
+        DeviceOrientation.portraitUp,
+      ]);
+    }
   }
 
   Future<void> _loadModule(int playableIdx) async {
@@ -149,12 +396,8 @@ class _DeblevateStudioPlayerScreenState
 
     setState(() {
       _activePlayableIndex = playableIdx;
-      _isPlaying = false;
-      _userPaused = false;
-      _isReady = false;
-      _currentSeconds = 0;
-      _totalSeconds = 0;
-      _lastPolledSeconds = -1;
+      _pendingVideoId = vid;
+      _lastSavedSecond = -1;
       _pendingResumeSeconds = 0;
       _showResumeBanner = false;
       _showSlideViewer = isSlideOnly && sheet.isNotEmpty;
@@ -170,13 +413,13 @@ class _DeblevateStudioPlayerScreenState
       _slideWebController = null;
     }
 
-    if (isSlideOnly) {
-      await _controller.pauseVideo();
-      return;
+    if (_bridgeReady) {
+      await _videoWebController.runJavaScript(
+        'initOrSwitchVideo(${jsonEncode(vid)});',
+      );
     }
 
-    _controller.loadVideoById(videoId: vid);
-    await _controller.setPlaybackRate(_playbackSpeed);
+    if (isSlideOnly) return;
 
     try {
       final snap =
@@ -199,73 +442,28 @@ class _DeblevateStudioPlayerScreenState
     });
 
     if (resume && target > 0) {
-      _lastPolledSeconds = target;
-      setState(() => _currentSeconds = target);
-      await _controller.seekTo(seconds: target, allowSeekAhead: true);
-    }
-    setState(() {
-      _userPaused = false;
-      _isPlaying = true;
-    });
-    await _controller.playVideo();
-  }
-
-  Future<void> _skip(int seconds) async {
-    double target = _currentSeconds + seconds;
-    if (target < 0) target = 0;
-    if (_totalSeconds > 0 && target > _totalSeconds) target = _totalSeconds;
-
-    _lastPolledSeconds = target;
-    setState(() => _currentSeconds = target);
-    await _controller.seekTo(seconds: target, allowSeekAhead: true);
-    if (_userPaused) {
-      await _controller.pauseVideo();
-    }
-  }
-
-  Future<void> _changeSpeed(double speed) async {
-    setState(() => _playbackSpeed = speed);
-    await _controller.setPlaybackRate(speed);
-  }
-
-  Future<void> _togglePlayPause() async {
-    if (_isPlaying) {
-      setState(() {
-        _userPaused = true;
-        _isPlaying = false;
-      });
-      await _controller.pauseVideo();
+      await _videoWebController.runJavaScript('resumeAt($target);');
     } else {
-      setState(() {
-        _userPaused = false;
-        _isPlaying = true;
-      });
-      await _controller.playVideo();
+      await _videoWebController.runJavaScript('resumeAt(0);');
     }
   }
 
-  void _toggleFullScreen() {
-    setState(() => _isFullScreen = !_isFullScreen);
+  Future<void> _handleBackNavigation() async {
     if (_isFullScreen) {
-      SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
-      SystemChrome.setPreferredOrientations([
-        DeviceOrientation.landscapeLeft,
-        DeviceOrientation.landscapeRight,
-      ]);
-    } else {
-      SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
-      SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);
+      try {
+        await _videoWebController.runJavaScript('exitFsIfActive();');
+      } catch (_) {}
+      await _setFullScreenState(false);
+      return;
     }
-  }
-
-  String _formatDuration(double seconds) {
-    final d = Duration(seconds: seconds.round());
-    final mins = d.inMinutes.remainder(60).toString().padLeft(2, '0');
-    final secs = d.inSeconds.remainder(60).toString().padLeft(2, '0');
-    if (d.inHours > 0) {
-      return '${d.inHours}:$mins:$secs';
+    try {
+      await _videoWebController.runJavaScript('stopAll();');
+    } catch (_) {}
+    await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+    await SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);
+    if (mounted) {
+      Navigator.of(context).pop();
     }
-    return '$mins:$secs';
   }
 
   String get _reactionKey {
@@ -602,11 +800,9 @@ class _DeblevateStudioPlayerScreenState
 
   @override
   void dispose() {
-    _progressTimer?.cancel();
     _viewerRef.remove();
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);
-    _controller.close();
     super.dispose();
   }
 
@@ -616,263 +812,251 @@ class _DeblevateStudioPlayerScreenState
     final hasVideo = mod.videoId.trim().isNotEmpty;
     final hasSheet = mod.sheetUrl.trim().isNotEmpty;
     final isFolder = mod.sheetUrl.contains('/folders/');
-    final showPauseCover = hasVideo && _isReady && _userPaused;
 
-    return Scaffold(
-      backgroundColor: const Color(0xFF05020A),
-      appBar: _isFullScreen
-          ? null
-          : AppBar(
-              backgroundColor: const Color(0xFF05020A),
-              title: Text(widget.course.title,
-                  style: const TextStyle(fontSize: 15)),
-            ),
-      floatingActionButton: _isFullScreen
-          ? null
-          : FloatingActionButton(
-              backgroundColor: const Color(0xFF00C988),
-              foregroundColor: Colors.black,
-              onPressed: _openLiveChatSheet,
-              child: const Icon(Icons.chat_rounded),
-            ),
-      body: Column(
-        children: [
-          if (_showResumeBanner && !_isFullScreen)
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-              color: const Color(0x3300C988),
-              child: Row(
-                children: [
-                  const Expanded(
-                    child: Text(
-                      '⚡ Resume from where you left off?',
-                      style:
-                          TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
-                    ),
-                  ),
-                  TextButton(
-                    onPressed: () => _applyResume(true),
-                    child: const Text('Resume',
-                        style: TextStyle(
-                            color: Color(0xFF00C988),
-                            fontWeight: FontWeight.bold)),
-                  ),
-                  TextButton(
-                    onPressed: () => _applyResume(false),
-                    child: const Text('Start Over',
-                        style: TextStyle(color: Colors.white70)),
-                  ),
-                ],
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (bool didPop, dynamic result) async {
+        if (didPop) return;
+        await _handleBackNavigation();
+      },
+      child: Scaffold(
+        backgroundColor: const Color(0xFF05020A),
+        appBar: _isFullScreen
+            ? null
+            : AppBar(
+                backgroundColor: const Color(0xFF05020A),
+                leading: IconButton(
+                  icon: const Icon(Icons.arrow_back_rounded),
+                  onPressed: _handleBackNavigation,
+                ),
+                title: Text(widget.course.title,
+                    style: const TextStyle(fontSize: 15)),
               ),
-            ),
-          if (hasVideo) ...[
-            Flexible(
-              fit: _isFullScreen ? FlexFit.tight : FlexFit.loose,
-              child: Container(
-                width: double.infinity,
-                color: Colors.black,
-                alignment: Alignment.center,
-                child: AspectRatio(
-                  aspectRatio: 16 / 9,
-                  child: GestureDetector(
-                    onTap: _togglePlayPause,
-                    child: Stack(
-                      alignment: Alignment.center,
-                      children: [
-                        AbsorbPointer(
-                          child: YoutubePlayer(
-                            controller: _controller,
-                            aspectRatio: 16 / 9,
-                          ),
-                        ),
-                        if (showPauseCover)
-                          Positioned.fill(
-                            child: Container(
-                              color: Colors.black87,
-                              child: const Column(
-                                mainAxisAlignment: MainAxisAlignment.center,
-                                children: [
-                                  Icon(Icons.play_circle_fill_rounded,
-                                      color: Color(0xFF00C988), size: 54),
-                                  SizedBox(height: 8),
-                                  Text(
-                                    'Lecture Paused (Tap to Resume)',
-                                    style: TextStyle(
-                                        color: Colors.white,
-                                        fontWeight: FontWeight.bold,
-                                        fontSize: 14),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ),
-                      ],
+        floatingActionButton: _isFullScreen
+            ? null
+            : FloatingActionButton(
+                backgroundColor: const Color(0xFF00C988),
+                foregroundColor: Colors.black,
+                onPressed: _openLiveChatSheet,
+                child: const Icon(Icons.chat_rounded),
+              ),
+        body: Column(
+          children: [
+            if (_showResumeBanner && !_isFullScreen)
+              Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                color: const Color(0x3300C988),
+                child: Row(
+                  children: [
+                    const Expanded(
+                      child: Text(
+                        '⚡ Resume from where you left off?',
+                        style: TextStyle(
+                            fontSize: 12, fontWeight: FontWeight.bold),
+                      ),
                     ),
-                  ),
+                    TextButton(
+                      onPressed: () => _applyResume(true),
+                      child: const Text('Resume',
+                          style: TextStyle(
+                              color: Color(0xFF00C988),
+                              fontWeight: FontWeight.bold)),
+                    ),
+                    TextButton(
+                      onPressed: () => _applyResume(false),
+                      child: const Text('Start Over',
+                          style: TextStyle(color: Colors.white70)),
+                    ),
+                  ],
                 ),
               ),
-            ),
-            _buildControlDeck(compact: _isFullScreen),
-          ],
-          if (!_isFullScreen)
-            Expanded(
-              child: ListView(
-                padding: const EdgeInsets.all(14),
-                children: [
-                  Container(
-                    padding: const EdgeInsets.all(14),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFF12091E),
-                      borderRadius: BorderRadius.circular(14),
-                      border: Border.all(color: const Color(0x449333EA)),
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Expanded(
-                              child: Text(
-                                mod.title,
-                                style: const TextStyle(
-                                  fontSize: 16,
-                                  fontWeight: FontWeight.bold,
-                                  color: Color(0xFF00C988),
+            if (hasVideo)
+              _isFullScreen
+                  ? Expanded(
+                      child: Stack(
+                        children: [
+                          WebViewWidget(controller: _videoWebController),
+                          Positioned(
+                            top: 10,
+                            left: 12,
+                            child: SafeArea(
+                              child: CircleAvatar(
+                                backgroundColor: Colors.black54,
+                                child: IconButton(
+                                  icon: const Icon(Icons.arrow_back_rounded,
+                                      color: Colors.white),
+                                  onPressed: _handleBackNavigation,
                                 ),
                               ),
                             ),
-                            const SizedBox(width: 8),
-                            StreamBuilder<DatabaseEvent>(
-                              stream: _dbRef(
-                                      'live_viewers/${widget.course.key}')
-                                  .onValue,
-                              builder: (context, snap) {
-                                final raw = snap.data?.snapshot.value;
-                                final count =
-                                    raw is Map ? raw.length : 1;
-                                return Container(
-                                  padding: const EdgeInsets.symmetric(
-                                      horizontal: 10, vertical: 4),
-                                  decoration: BoxDecoration(
-                                    color: const Color(0x2200C988),
-                                    borderRadius: BorderRadius.circular(20),
-                                    border: Border.all(
-                                        color: const Color(0xFF00C988)),
-                                  ),
-                                  child: Text(
-                                    '● $count Watching',
-                                    style: const TextStyle(
-                                        fontSize: 11,
-                                        fontWeight: FontWeight.bold,
-                                        color: Color(0xFF00C988)),
-                                  ),
-                                );
-                              },
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 10),
-                        _buildReactionsRow(),
-                      ],
+                          ),
+                        ],
+                      ),
+                    )
+                  : AspectRatio(
+                      aspectRatio: 16 / 9,
+                      child: WebViewWidget(controller: _videoWebController),
                     ),
-                  ),
-                  if (hasSheet) ...[
-                    const SizedBox(height: 12),
+            if (!_isFullScreen)
+              Expanded(
+                child: ListView(
+                  padding: const EdgeInsets.all(14),
+                  children: [
                     Container(
                       padding: const EdgeInsets.all(14),
                       decoration: BoxDecoration(
                         color: const Color(0xFF12091E),
                         borderRadius: BorderRadius.circular(14),
-                        border: Border.all(color: const Color(0x4400C988)),
+                        border: Border.all(color: const Color(0x449333EA)),
                       ),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          const Text(
-                            '📑 CLASS MATERIALS',
-                            style: TextStyle(
-                                fontWeight: FontWeight.bold, fontSize: 13),
-                          ),
-                          const SizedBox(height: 10),
-                          Wrap(
-                            spacing: 10,
-                            runSpacing: 8,
+                          Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              if (!isFolder && _slideWebController != null)
-                                OutlinedButton.icon(
-                                  onPressed: () => setState(() =>
-                                      _showSlideViewer = !_showSlideViewer),
-                                  icon: const Icon(Icons.menu_book_rounded,
-                                      size: 18),
-                                  label: Text(_showSlideViewer
-                                      ? 'Hide Slide'
-                                      : '📖 Lecture Slide'),
-                                  style: OutlinedButton.styleFrom(
-                                    foregroundColor: const Color(0xFFC084FC),
-                                    side: const BorderSide(
-                                        color: Color(0xFF9333EA)),
+                              Expanded(
+                                child: Text(
+                                  mod.title,
+                                  style: const TextStyle(
+                                    fontSize: 16,
+                                    fontWeight: FontWeight.bold,
+                                    color: Color(0xFF00C988),
                                   ),
                                 ),
-                              ElevatedButton.icon(
-                                onPressed: () => downloadPdfDirectly(
-                                    context, mod.title, mod.sheetUrl),
-                                icon: Icon(
-                                    isFolder
-                                        ? Icons.folder_open_rounded
-                                        : Icons.download_rounded,
-                                    size: 18),
-                                label: Text(isFolder
-                                    ? 'Open PDF Drive Folder'
-                                    : '⬇ Download PDF'),
-                                style: ElevatedButton.styleFrom(
-                                  backgroundColor: const Color(0xFF00C988),
-                                  foregroundColor: Colors.black,
-                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              StreamBuilder<DatabaseEvent>(
+                                stream: _dbRef(
+                                        'live_viewers/${widget.course.key}')
+                                    .onValue,
+                                builder: (context, snap) {
+                                  final raw = snap.data?.snapshot.value;
+                                  final count = raw is Map ? raw.length : 1;
+                                  return Container(
+                                    padding: const EdgeInsets.symmetric(
+                                        horizontal: 10, vertical: 4),
+                                    decoration: BoxDecoration(
+                                      color: const Color(0x2200C988),
+                                      borderRadius: BorderRadius.circular(20),
+                                      border: Border.all(
+                                          color: const Color(0xFF00C988)),
+                                    ),
+                                    child: Text(
+                                      '● $count Watching',
+                                      style: const TextStyle(
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.bold,
+                                          color: Color(0xFF00C988)),
+                                    ),
+                                  );
+                                },
                               ),
                             ],
                           ),
-                          if (_showSlideViewer &&
-                              _slideWebController != null) ...[
-                            const SizedBox(height: 12),
-                            SizedBox(
-                              height: 360,
-                              child: ClipRRect(
-                                borderRadius: BorderRadius.circular(10),
-                                child: WebViewWidget(
-                                    controller: _slideWebController!),
-                              ),
-                            ),
-                          ],
+                          const SizedBox(height: 10),
+                          _buildReactionsRow(),
                         ],
                       ),
                     ),
-                  ],
-                  const SizedBox(height: 16),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      const Text(
-                        '✨ CLASS PLAYLIST',
-                        style: TextStyle(
-                            fontWeight: FontWeight.bold, fontSize: 14),
-                      ),
-                      Text(
-                        '${widget.course.playableModules.length} Modules',
-                        style: const TextStyle(
-                            color: Color(0xFF06B6D4),
-                            fontSize: 12,
-                            fontWeight: FontWeight.bold),
+                    if (hasSheet) ...[
+                      const SizedBox(height: 12),
+                      Container(
+                        padding: const EdgeInsets.all(14),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF12091E),
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(color: const Color(0x4400C988)),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Text(
+                              '📑 CLASS MATERIALS',
+                              style: TextStyle(
+                                  fontWeight: FontWeight.bold, fontSize: 13),
+                            ),
+                            const SizedBox(height: 10),
+                            Wrap(
+                              spacing: 10,
+                              runSpacing: 8,
+                              children: [
+                                if (!isFolder && _slideWebController != null)
+                                  OutlinedButton.icon(
+                                    onPressed: () => setState(() =>
+                                        _showSlideViewer = !_showSlideViewer),
+                                    icon: const Icon(Icons.menu_book_rounded,
+                                        size: 18),
+                                    label: Text(_showSlideViewer
+                                        ? 'Hide Slide'
+                                        : '📖 Lecture Slide'),
+                                    style: OutlinedButton.styleFrom(
+                                      foregroundColor: const Color(0xFFC084FC),
+                                      side: const BorderSide(
+                                          color: Color(0xFF9333EA)),
+                                    ),
+                                  ),
+                                ElevatedButton.icon(
+                                  onPressed: () => downloadPdfDirectly(
+                                      context, mod.title, mod.sheetUrl),
+                                  icon: Icon(
+                                      isFolder
+                                          ? Icons.folder_open_rounded
+                                          : Icons.download_rounded,
+                                      size: 18),
+                                  label: Text(isFolder
+                                      ? 'Open PDF Drive Folder'
+                                      : '⬇ Download PDF'),
+                                  style: ElevatedButton.styleFrom(
+                                    backgroundColor: const Color(0xFF00C988),
+                                    foregroundColor: Colors.black,
+                                  ),
+                                ),
+                              ],
+                            ),
+                            if (_showSlideViewer &&
+                                _slideWebController != null) ...[
+                              const SizedBox(height: 12),
+                              SizedBox(
+                                height: 360,
+                                child: ClipRRect(
+                                  borderRadius: BorderRadius.circular(10),
+                                  child: WebViewWidget(
+                                      controller: _slideWebController!),
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
                       ),
                     ],
-                  ),
-                  const SizedBox(height: 10),
-                  ..._buildPlaylistWidgets(),
-                  const SizedBox(height: 60),
-                ],
+                    const SizedBox(height: 16),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        const Text(
+                          '✨ CLASS PLAYLIST',
+                          style: TextStyle(
+                              fontWeight: FontWeight.bold, fontSize: 14),
+                        ),
+                        Text(
+                          '${widget.course.playableModules.length} Modules',
+                          style: const TextStyle(
+                              color: Color(0xFF06B6D4),
+                              fontSize: 12,
+                              fontWeight: FontWeight.bold),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    ..._buildPlaylistWidgets(),
+                    const SizedBox(height: 60),
+                  ],
+                ),
               ),
-            ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -1056,148 +1240,5 @@ class _DeblevateStudioPlayerScreenState
     }
 
     return widgets;
-  }
-
-  Widget _buildControlDeck({required bool compact}) {
-    final maxSlider = _totalSeconds > 0 ? _totalSeconds : 1.0;
-    final currentSlider = _currentSeconds.clamp(0.0, maxSlider);
-
-    return Container(
-      padding: EdgeInsets.symmetric(
-        horizontal: 12,
-        vertical: compact ? 4 : 8,
-      ),
-      decoration: const BoxDecoration(
-        color: Color(0xFF12091E),
-        border: Border(
-          bottom: BorderSide(color: Color(0x3300C988)),
-        ),
-      ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Row(
-            children: [
-              Text(
-                _formatDuration(_currentSeconds),
-                style: const TextStyle(color: Colors.white70, fontSize: 11),
-              ),
-              Expanded(
-                child: SliderTheme(
-                  data: SliderTheme.of(context).copyWith(
-                    thumbShape:
-                        const RoundSliderThumbShape(enabledThumbRadius: 6),
-                    trackHeight: 3,
-                  ),
-                  child: Slider(
-                    value: currentSlider,
-                    min: 0,
-                    max: maxSlider,
-                    activeColor: const Color(0xFF00C988),
-                    inactiveColor: Colors.white24,
-                    onChanged: (val) => setState(() => _currentSeconds = val),
-                    onChangeEnd: (val) async {
-                      _lastPolledSeconds = val;
-                      await _controller.seekTo(
-                          seconds: val, allowSeekAhead: true);
-                      if (_userPaused) {
-                        await _controller.pauseVideo();
-                      }
-                    },
-                  ),
-                ),
-              ),
-              Text(
-                _formatDuration(_totalSeconds),
-                style: const TextStyle(color: Colors.white70, fontSize: 11),
-              ),
-            ],
-          ),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              PopupMenuButton<double>(
-                onSelected: _changeSpeed,
-                itemBuilder: (_) => [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0]
-                    .map((s) => PopupMenuItem(value: s, child: Text('${s}x')))
-                    .toList(),
-                child: Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFF1E1035),
-                    borderRadius: BorderRadius.circular(8),
-                    border: Border.all(color: Colors.white24),
-                  ),
-                  child: Text(
-                    '${_playbackSpeed}x',
-                    style: const TextStyle(
-                        color: Color(0xFF00C988),
-                        fontWeight: FontWeight.bold,
-                        fontSize: 12),
-                  ),
-                ),
-              ),
-              Row(
-                children: [
-                  _circleControl(Icons.replay_5_rounded, () => _skip(-5),
-                      size: compact ? 36 : 42),
-                  const SizedBox(width: 18),
-                  _circleControl(
-                    _isPlaying ? Icons.pause_rounded : Icons.play_arrow_rounded,
-                    _togglePlayPause,
-                    size: compact ? 42 : 50,
-                    filled: true,
-                  ),
-                  const SizedBox(width: 18),
-                  _circleControl(Icons.forward_5_rounded, () => _skip(5),
-                      size: compact ? 36 : 42),
-                ],
-              ),
-              IconButton(
-                icon: Icon(
-                  _isFullScreen
-                      ? Icons.fullscreen_exit_rounded
-                      : Icons.fullscreen_rounded,
-                  color: Colors.white,
-                ),
-                onPressed: _toggleFullScreen,
-              ),
-            ],
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _circleControl(
-    IconData icon,
-    VoidCallback onTap, {
-    double size = 42,
-    bool filled = false,
-  }) {
-    return Material(
-      color: filled ? const Color(0xFF00C988) : const Color(0xFF1E1035),
-      shape: const CircleBorder(),
-      child: InkWell(
-        onTap: onTap,
-        customBorder: const CircleBorder(),
-        child: Container(
-          width: size,
-          height: size,
-          decoration: BoxDecoration(
-            shape: BoxShape.circle,
-            border: Border.all(
-              color: filled ? const Color(0xFF00C988) : Colors.white24,
-            ),
-          ),
-          child: Icon(
-            icon,
-            color: filled ? Colors.black : Colors.white,
-            size: size * 0.56,
-          ),
-        ),
-      ),
-    );
   }
 }
