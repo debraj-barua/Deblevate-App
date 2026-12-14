@@ -1,289 +1,241 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
-import 'package:video_player/video_player.dart';
-import 'package:youtube_explode_dart/youtube_explode_dart.dart';
+import 'tabs.dart';
+import 'video_player_screen.dart';
 
-class DeblevateVideoPlayerScreen extends StatefulWidget {
-  final String title;
-  final String videoId;
-
-  const DeblevateVideoPlayerScreen({
-    super.key,
-    required this.title,
-    required this.videoId,
-  });
-
-  @override
-  State<DeblevateVideoPlayerScreen> createState() =>
-      _DeblevateVideoPlayerScreenState();
+void main() {
+  runApp(const DeblevateApp());
 }
 
-class _DeblevateVideoPlayerScreenState
-    extends State<DeblevateVideoPlayerScreen> {
-  final YoutubeExplode _yt = YoutubeExplode();
-  VideoPlayerController? _controller;
-  List<MuxedStreamInfo> _streams = [];
-  MuxedStreamInfo? _selectedStream;
-  bool _isLoading = true;
-  String? _error;
-  bool _showControls = true;
-  double _playbackSpeed = 1.0;
-  bool _isFullScreen = false;
+class DeblevateApp extends StatelessWidget {
+  const DeblevateApp({super.key});
 
   @override
-  void initState() {
-    super.initState();
-    _loadVideo();
+  Widget build(BuildContext context) {
+    return MaterialApp(
+      title: 'Deblevate',
+      debugShowCheckedModeBanner: false,
+      theme: ThemeData.dark().copyWith(
+        scaffoldBackgroundColor: const Color(0xFF05020A),
+        primaryColor: const Color(0xFF38BDF8),
+        colorScheme: const ColorScheme.dark(
+          primary: Color(0xFF38BDF8),
+          secondary: Color(0xFFFACC15),
+          surface: Color(0xFF110C1D),
+        ),
+      ),
+      home: const MainNavigation(),
+    );
   }
+}
 
-  Future<void> _loadVideo() async {
-    setState(() {
-      _isLoading = true;
-      _error = null;
-      _playbackSpeed = 1.0;
-    });
+class MainNavigation extends StatefulWidget {
+  const MainNavigation({super.key});
 
-    try {
-      final manifest =
-          await _yt.videos.streamsClient.getManifest(widget.videoId);
-      final muxed = manifest.muxed.toList()
-        ..sort((a, b) => b.bitrate.compareTo(a.bitrate));
+  @override
+  State<MainNavigation> createState() => _MainNavigationState();
+}
 
-      if (muxed.isEmpty) {
-        setState(() {
-          _error = 'কোনো ভিডিও স্ট্রিম পাওয়া যায়নি।';
-          _isLoading = false;
-        });
-        return;
+class _MainNavigationState extends State<MainNavigation> {
+  int _selectedIndex = 0;
+
+  final List<Widget> _pages = const [
+    HomeTab(),
+    CoursesTab(),
+    NotesTab(),
+    ProfileTab(),
+  ];
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        backgroundColor: const Color(0xFF05020A),
+        elevation: 0,
+        title: const Text(
+          'DEBLEVATE',
+          style: TextStyle(
+            fontWeight: FontWeight.bold,
+            letterSpacing: 2,
+            color: Color(0xFF38BDF8),
+          ),
+        ),
+        centerTitle: true,
+      ),
+      body: _pages[_selectedIndex],
+      bottomNavigationBar: NavigationBar(
+        backgroundColor: const Color(0xFF110C1D),
+        indicatorColor: const Color(0x3338BDF8),
+        selectedIndex: _selectedIndex,
+        onDestinationSelected: (index) => setState(() => _selectedIndex = index),
+        destinations: const [
+          NavigationDestination(icon: Icon(Icons.home_rounded), label: 'Home'),
+          NavigationDestination(icon: Icon(Icons.play_circle_fill_rounded), label: 'Courses'),
+          NavigationDestination(icon: Icon(Icons.picture_as_pdf_rounded), label: 'PDF Notes'),
+          NavigationDestination(icon: Icon(Icons.person_rounded), label: 'Profile'),
+        ],
+      ),
+    );
+  }
+}
+
+class LessonItem {
+  final String title;
+  final String subject;
+  final String videoId;
+
+  const LessonItem({
+    required this.title,
+    required this.subject,
+    required this.videoId,
+  });
+}
+
+class CoursesTab extends StatefulWidget {
+  const CoursesTab({super.key});
+
+  @override
+  State<CoursesTab> createState() => _CoursesTabState();
+}
+
+class _CoursesTabState extends State<CoursesTab> {
+  final TextEditingController _urlController = TextEditingController();
+
+  static const List<LessonItem> demoClasses = [
+    LessonItem(
+      title: 'Demo Class 01 - Flutter Official',
+      subject: 'Biology • Lecture 1',
+      videoId: 'fq4N0hgOWzU',
+    ),
+  ];
+
+  String _extractVideoId(String input) {
+    final trimmed = input.trim();
+    if (trimmed.length == 11 && !trimmed.contains('/') && !trimmed.contains('.')) {
+      return trimmed;
+    }
+    final uri = Uri.tryParse(trimmed);
+    if (uri != null) {
+      if (uri.host.contains('youtu.be') && uri.pathSegments.isNotEmpty) {
+        return uri.pathSegments.first;
       }
-
-      _streams = muxed;
-      await _initializeStream(_streams.first);
-    } catch (e) {
-      setState(() {
-        _error = 'ভিডিও লোড করতে সমস্যা হয়েছে: $e';
-        _isLoading = false;
-      });
+      if (uri.queryParameters.containsKey('v')) {
+        return uri.queryParameters['v']!;
+      }
+      if (uri.pathSegments.length >= 2 &&
+          (uri.pathSegments.first == 'shorts' ||
+              uri.pathSegments.first == 'live' ||
+              uri.pathSegments.first == 'embed')) {
+        return uri.pathSegments[1];
+      }
     }
+    return trimmed;
   }
 
-  Future<void> _initializeStream(MuxedStreamInfo stream,
-      {Duration? startAt}) async {
-    final oldController = _controller;
-    final newController = VideoPlayerController.networkUrl(stream.url);
-    await newController.initialize();
-    await newController.setPlaybackSpeed(_playbackSpeed);
-    if (startAt != null) {
-      await newController.seekTo(startAt);
-    }
-    await newController.play();
-
-    if (mounted) {
-      setState(() {
-        _selectedStream = stream;
-        _controller = newController;
-        _isLoading = false;
-      });
-    }
-    await oldController?.dispose();
-  }
-
-  void _skip(int seconds) {
-    if (_controller == null) return;
-    final current = _controller!.value.position;
-    final target = current + Duration(seconds: seconds);
-    _controller!.seekTo(target < Duration.zero ? Duration.zero : target);
-  }
-
-  void _toggleFullScreen() {
-    setState(() => _isFullScreen = !_isFullScreen);
-    if (_isFullScreen) {
-      SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
-      SystemChrome.setPreferredOrientations([
-        DeviceOrientation.landscapeLeft,
-        DeviceOrientation.landscapeRight,
-      ]);
-    } else {
-      SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
-      SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);
-    }
+  void _playCustomUrl() {
+    final raw = _urlController.text.trim();
+    if (raw.isEmpty) return;
+    final id = _extractVideoId(raw);
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => DeblevateVideoPlayerScreen(
+          title: 'Custom Lecture ($id)',
+          videoId: id,
+        ),
+      ),
+    );
   }
 
   @override
   void dispose() {
-    SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
-    SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);
-    _controller?.dispose();
-    _yt.close();
+    _urlController.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: _isFullScreen
-          ? null
-          : AppBar(
-              backgroundColor: const Color(0xFF05020A),
-              title: Text(widget.title, style: const TextStyle(fontSize: 16)),
-            ),
-      body: Column(
-        children: [
-          AspectRatio(
-            aspectRatio: _isFullScreen
-                ? MediaQuery.of(context).size.aspectRatio
-                : 16 / 9,
-            child: Container(
-              color: Colors.black,
-              child: _isLoading
-                  ? const Center(
-                      child:
-                          CircularProgressIndicator(color: Color(0xFF38BDF8)))
-                  : _error != null
-                      ? Center(
-                          child: Padding(
-                            padding: const EdgeInsets.all(16),
-                            child: Text(_error!,
-                                style:
-                                    const TextStyle(color: Colors.redAccent)),
-                          ),
-                        )
-                      : GestureDetector(
-                          onTap: () =>
-                              setState(() => _showControls = !_showControls),
-                          child: Stack(
-                            alignment: Alignment.center,
-                            children: [
-                              VideoPlayer(_controller!),
-                              if (_showControls) _buildControlsOverlay(),
-                            ],
-                          ),
-                        ),
-            ),
+    return ListView(
+      padding: const EdgeInsets.all(16),
+      children: [
+        Container(
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            color: const Color(0xFF110C1D),
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: const Color(0x4D38BDF8)),
           ),
-          if (!_isFullScreen)
-            Padding(
-              padding: const EdgeInsets.all(16),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'Test Any YouTube Video',
+                style: TextStyle(fontWeight: FontWeight.bold, color: Color(0xFF38BDF8)),
+              ),
+              const SizedBox(height: 8),
+              Row(
                 children: [
-                  Text(
-                    'Quality: ${_selectedStream?.qualityLabel ?? "Auto"}',
-                    style: const TextStyle(
-                        color: Color(0xFF38BDF8), fontWeight: FontWeight.bold),
+                  Expanded(
+                    child: TextField(
+                      controller: _urlController,
+                      style: const TextStyle(fontSize: 13),
+                      decoration: InputDecoration(
+                        hintText: 'Paste YouTube URL or Video ID...',
+                        hintStyle: const TextStyle(color: Colors.white38, fontSize: 13),
+                        isDense: true,
+                        filled: true,
+                        fillColor: const Color(0xFF05020A),
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(10),
+                          borderSide: BorderSide.none,
+                        ),
+                      ),
+                    ),
                   ),
-                  Text(
-                    'Speed: ${_playbackSpeed}x',
-                    style: const TextStyle(color: Colors.white70),
+                  const SizedBox(width: 8),
+                  ElevatedButton(
+                    onPressed: _playCustomUrl,
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: const Color(0xFF38BDF8),
+                      foregroundColor: Colors.black,
+                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                    ),
+                    child: const Text('Play', style: TextStyle(fontWeight: FontWeight.bold)),
                   ),
                 ],
               ),
-            ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildControlsOverlay() {
-    final isPlaying = _controller!.value.isPlaying;
-    return Container(
-      color: Colors.black45,
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-        children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.end,
-            children: [
-              PopupMenuButton<MuxedStreamInfo>(
-                icon: const Icon(Icons.hd_rounded, color: Colors.white),
-                tooltip: 'Quality',
-                onSelected: (stream) async {
-                  final pos = _controller!.value.position;
-                  setState(() => _isLoading = true);
-                  await _initializeStream(stream, startAt: pos);
-                },
-                itemBuilder: (_) => _streams
-                    .map((s) => PopupMenuItem(
-                          value: s,
-                          child: Text(s.qualityLabel),
-                        ))
-                    .toList(),
-              ),
-              PopupMenuButton<double>(
-                icon: const Icon(Icons.speed_rounded, color: Colors.white),
-                tooltip: 'Speed',
-                onSelected: (speed) {
-                  setState(() => _playbackSpeed = speed);
-                  _controller?.setPlaybackSpeed(speed);
-                },
-                itemBuilder: (_) => [0.75, 1.0, 1.25, 1.5, 2.0]
-                    .map((s) => PopupMenuItem(value: s, child: Text('${s}x')))
-                    .toList(),
-              ),
             ],
           ),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              _circleControl(Icons.replay_5_rounded, () => _skip(-5)),
-              const SizedBox(width: 24),
-              _circleControl(
-                isPlaying ? Icons.pause_rounded : Icons.play_arrow_rounded,
-                () => setState(() =>
-                    isPlaying ? _controller!.pause() : _controller!.play()),
-                size: 56,
-              ),
-              const SizedBox(width: 24),
-              _circleControl(Icons.forward_5_rounded, () => _skip(5)),
-            ],
-          ),
-          Row(
-            children: [
-              Expanded(
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 12),
-                  child: VideoProgressIndicator(
-                    _controller!,
-                    allowScrubbing: true,
-                    colors: const VideoProgressColors(
-                      playedColor: Color(0xFF38BDF8),
-                      bufferedColor: Colors.white38,
-                      backgroundColor: Colors.white12,
-                    ),
-                  ),
-                ),
-              ),
-              IconButton(
-                icon: Icon(
-                  _isFullScreen
-                      ? Icons.fullscreen_exit_rounded
-                      : Icons.fullscreen_rounded,
-                  color: Colors.white,
-                ),
-                onPressed: _toggleFullScreen,
-              ),
-            ],
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _circleControl(IconData icon, VoidCallback onTap, {double size = 44}) {
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(50),
-      child: Container(
-        width: size,
-        height: size,
-        decoration: BoxDecoration(
-          color: Colors.black54,
-          shape: BoxShape.circle,
-          border: Border.all(color: Colors.white30),
         ),
-        child: Icon(icon, color: Colors.white, size: size * 0.55),
-      ),
+        const SizedBox(height: 18),
+        const Text('Course Lectures', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+        const SizedBox(height: 10),
+        ...demoClasses.map((item) => Card(
+              color: const Color(0xFF110C1D),
+              margin: const EdgeInsets.only(bottom: 12),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+              child: ListTile(
+                leading: const CircleAvatar(
+                  backgroundColor: Color(0xFF1E3A8A),
+                  child: Icon(Icons.play_arrow_rounded, color: Color(0xFF38BDF8)),
+                ),
+                title: Text(item.title, style: const TextStyle(fontWeight: FontWeight.bold)),
+                subtitle: Text(item.subject, style: const TextStyle(color: Colors.white60)),
+                trailing: const Icon(Icons.chevron_right_rounded, color: Colors.white54),
+                onTap: () {
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => DeblevateVideoPlayerScreen(
+                        title: item.title,
+                        videoId: item.videoId,
+                      ),
+                    ),
+                  );
+                },
+              ),
+            )),
+      ],
     );
   }
 }
-// END OF VIDEO PLAYER
