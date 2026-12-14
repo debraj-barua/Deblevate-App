@@ -28,6 +28,36 @@ jobs:
       - name: Add Internet Permission
         run: sed -i 's/<application/<uses-permission android:name="android.permission.INTERNET"\/>\n    <application/' android/app/src/main/AndroidManifest.xml
 
+      - name: Setup Fixed Debug Keystore
+        run: |
+          pip install -q cryptography
+          mkdir -p ~/.android
+          python3 -c '
+          import os, datetime
+          from cryptography import x509
+          from cryptography.x509.oid import NameOID
+          from cryptography.hazmat.primitives import hashes, serialization
+          from cryptography.hazmat.primitives.asymmetric import ec
+          from cryptography.hazmat.primitives.serialization import pkcs12
+
+          key = ec.derive_private_key(0x4445424C455641544532303236, ec.SECP256R1())
+          subject = issuer = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Android Debug")])
+          cert = (
+              x509.CertificateBuilder()
+              .subject_name(subject)
+              .issuer_name(issuer)
+              .public_key(key.public_key())
+              .serial_number(1000)
+              .not_valid_before(datetime.datetime(2024, 1, 1, tzinfo=datetime.timezone.utc))
+              .not_valid_after(datetime.datetime(2054, 1, 1, tzinfo=datetime.timezone.utc))
+              .sign(key, hashes.SHA256())
+          )
+          p12 = pkcs12.serialize_key_and_certificates(
+              b"androiddebugkey", key, cert, None, serialization.BestAvailableEncryption(b"android")
+          )
+          open(os.path.expanduser("~/.android/debug.keystore"), "wb").write(p12)
+          '
+
       - name: Configure Firebase and Gradle
         run: |
           cp google-services.json android/app/google-services.json
