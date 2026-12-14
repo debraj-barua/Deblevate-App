@@ -14,6 +14,10 @@ typedef DynamicMap = Map<String, dynamic>;
 
 const String _tgBotToken = String.fromEnvironment('TG_BOT_TOKEN');
 const String _adminChatId = '6052093462';
+// তোমার পার্সোনাল টেলিগ্রাম ইউজারনেম থাকলে এখানে দিতে পারো (যেমন: 'debraj_barua'),
+// ফাঁকা রাখলে সরাসরি তোমার পার্সোনাল Telegram ID (6052093462)-তে চ্যাট ওপেন হবে।
+const String _adminPersonalUsername = '';
+
 const String rtdbUrl = 'https://deblevate-default-rtdb.firebaseio.com';
 const List<String> adminEmails = [
   'debrajbarua8@gmail.com',
@@ -80,10 +84,29 @@ Future<void> downloadPdfDirectly(
   }
 }
 
-Future<void> openExternalUrl(String url) async {
+Future<bool> openExternalUrl(String url) async {
   try {
     await nativeChannel.invokeMethod('openExternalUrl', {'url': url});
-  } catch (_) {}
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
+Future<void> openAdminPersonalChat({String? prefillText}) async {
+  if (_adminPersonalUsername.trim().isNotEmpty) {
+    final user = _adminPersonalUsername.trim().replaceAll('@', '');
+    final query = (prefillText != null && prefillText.isNotEmpty)
+        ? '?text=${Uri.encodeComponent(prefillText)}'
+        : '';
+    await openExternalUrl('https://t.me/$user$query');
+    return;
+  }
+
+  final openedDirect = await openExternalUrl('tg://user?id=$_adminChatId');
+  if (!openedDirect) {
+    await openExternalUrl('https://t.me/deblevate_admin_bot');
+  }
 }
 
 void main() async {
@@ -386,8 +409,8 @@ class AccessLockedScreen extends StatefulWidget {
 
 class _AccessLockedScreenState extends State<AccessLockedScreen> {
   bool _sending = false;
-  bool _sent = false;
   String? _statusMsg;
+  bool _isError = false;
 
   String _escapeHtml(String text) {
     return text
@@ -396,10 +419,21 @@ class _AccessLockedScreenState extends State<AccessLockedScreen> {
         .replaceAll('>', '&gt;');
   }
 
-  Future<void> _requestTestAccess() async {
+  Future<void> _chatWithAdmin() async {
+    final email = widget.user.email ?? '';
+    final name = widget.user.displayName ?? 'Student';
+    final msg =
+        'Assalamu Alaikum! Ami Deblevate App er access nite chai.\n'
+        'Name: $name\n'
+        'Email: $email';
+    await openAdminPersonalChat(prefillText: msg);
+  }
+
+  Future<void> _requestGrantAccess() async {
     setState(() {
       _sending = true;
       _statusMsg = null;
+      _isError = false;
     });
 
     final email = widget.user.email ?? '';
@@ -425,10 +459,10 @@ class _AccessLockedScreenState extends State<AccessLockedScreen> {
 
       final safeName = _escapeHtml(name);
       final safeEmail = _escapeHtml(email);
-      final message = '🔔 <b>New App Access Request</b>\n'
+      final message = '🔔 <b>App Access Request</b>\n'
           '👤 <b>Name:</b> $safeName\n'
           '📧 <b>Email:</b> <code>$safeEmail</code>\n\n'
-          'Tap below to copy &amp; approve:\n'
+          'Tap below to copy &amp; grant access:\n'
           '<code>/add $safeEmail</code>';
 
       final tgRes = await http.post(
@@ -450,15 +484,16 @@ class _AccessLockedScreenState extends State<AccessLockedScreen> {
       if (mounted) {
         setState(() {
           _sending = false;
-          _sent = true;
+          _isError = false;
           _statusMsg =
-              'রিকোয়েস্ট পাঠানো হয়েছে! অ্যাডমিন অ্যাপ্রুভ করলেই অ্যাপ অটোমেটিক খুলে যাবে।';
+              '✅ রিকোয়েস্ট পাঠানো হয়েছে! পেমেন্ট সম্পন্ন হয়ে থাকলে অ্যাডমিন অ্যাপ্রুভ করার সাথে সাথে অ্যাপ অটোমেটিক খুলে যাবে।';
         });
       }
     } catch (e) {
       if (mounted) {
         setState(() {
           _sending = false;
+          _isError = true;
           _statusMsg = 'সমস্যা হয়েছে: $e';
         });
       }
@@ -482,6 +517,7 @@ class _AccessLockedScreenState extends State<AccessLockedScreen> {
         actions: [
           IconButton(
             icon: const Icon(Icons.logout_rounded, color: Colors.white70),
+            tooltip: 'Switch Account',
             onPressed: _signOut,
           ),
         ],
@@ -494,62 +530,104 @@ class _AccessLockedScreenState extends State<AccessLockedScreen> {
             decoration: BoxDecoration(
               color: const Color(0xFF12091E),
               borderRadius: BorderRadius.circular(20),
-              border: Border.all(color: const Color(0x559333EA)),
+              border: Border.all(color: const Color(0x669333EA)),
             ),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
                 const Icon(Icons.lock_person_rounded,
-                    size: 60, color: Color(0xFFFBBF24)),
-                const SizedBox(height: 16),
-                const Text('Access Not Granted Yet',
-                    style:
-                        TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
-                const SizedBox(height: 8),
-                Text(widget.user.email ?? '',
-                    style: const TextStyle(
-                        color: Color(0xFF00C988), fontWeight: FontWeight.w600)),
-                const SizedBox(height: 12),
+                    size: 62, color: Color(0xFFFBBF24)),
+                const SizedBox(height: 14),
                 const Text(
-                  'আপনার এই ইমেইলে এখনো অ্যাপ অ্যাক্সেস চালু করা হয়নি। অ্যাক্সেস রিকোয়েস্ট পাঠাতে নিচের বাটনে চাপ দিন।',
+                  'Access Activation Required',
                   textAlign: TextAlign.center,
-                  style: TextStyle(color: Colors.white70, fontSize: 13),
+                  style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
+                ),
+                const SizedBox(height: 8),
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+                  decoration: BoxDecoration(
+                    color: const Color(0x1A00C988),
+                    borderRadius: BorderRadius.circular(20),
+                    border: Border.all(color: const Color(0x5500C988)),
+                  ),
+                  child: Text(
+                    widget.user.email ?? '',
+                    style: const TextStyle(
+                        color: Color(0xFF00C988),
+                        fontWeight: FontWeight.w600,
+                        fontSize: 12),
+                  ),
+                ),
+                const SizedBox(height: 14),
+                const Text(
+                  'অ্যাপের সকল প্রিমিয়াম ক্লাস ও PDF আনলক করতে নিচের বাটন থেকে সরাসরি অ্যাডমিনের সাথে টেলিগ্রামে চ্যাট করে পেমেন্ট সম্পন্ন করুন এবং এরপর "Request Access" বাটনে চাপুন।',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                      color: Colors.white70, fontSize: 13, height: 1.45),
                 ),
                 const SizedBox(height: 24),
-                if (_sending)
-                  const CircularProgressIndicator(color: Color(0xFF00C988))
-                else
-                  ElevatedButton.icon(
-                    onPressed: _sent ? null : _requestTestAccess,
-                    icon: Icon(_sent
-                        ? Icons.check_circle_rounded
-                        : Icons.send_rounded),
-                    label: Text(
-                      _sent
-                          ? 'Request Sent (Waiting...)'
-                          : 'Request App Access',
-                      style: const TextStyle(fontWeight: FontWeight.bold),
+                SizedBox(
+                  width: double.infinity,
+                  child: ElevatedButton.icon(
+                    onPressed: _chatWithAdmin,
+                    icon: const Icon(Icons.chat_rounded),
+                    label: const Text(
+                      'Chat with Admin (Telegram)',
+                      style:
+                          TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
                     ),
                     style: ElevatedButton.styleFrom(
-                      backgroundColor: const Color(0xFFFBBF24),
-                      foregroundColor: Colors.black,
-                      disabledBackgroundColor: Colors.white24,
-                      disabledForegroundColor: Colors.white70,
+                      backgroundColor: const Color(0xFF0EA5E9),
+                      foregroundColor: Colors.white,
                       padding: const EdgeInsets.symmetric(
-                          horizontal: 22, vertical: 14),
+                          horizontal: 20, vertical: 14),
                       shape: RoundedRectangleBorder(
                           borderRadius: BorderRadius.circular(12)),
                     ),
                   ),
+                ),
+                const SizedBox(height: 12),
+                SizedBox(
+                  width: double.infinity,
+                  child: _sending
+                      ? const Center(
+                          child: Padding(
+                            padding: EdgeInsets.symmetric(vertical: 10),
+                            child: CircularProgressIndicator(
+                                color: Color(0xFF00C988)),
+                          ),
+                        )
+                      : ElevatedButton.icon(
+                          onPressed: _requestGrantAccess,
+                          icon: const Icon(Icons.verified_user_rounded),
+                          label: const Text(
+                            'Request Access',
+                            style: TextStyle(
+                                fontWeight: FontWeight.bold, fontSize: 14),
+                          ),
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: const Color(0xFF00C988),
+                            foregroundColor: Colors.black,
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 20, vertical: 14),
+                            shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(12)),
+                          ),
+                        ),
+                ),
                 if (_statusMsg != null) ...[
-                  const SizedBox(height: 14),
+                  const SizedBox(height: 16),
                   Text(
                     _statusMsg!,
                     textAlign: TextAlign.center,
                     style: TextStyle(
-                      color:
-                          _sent ? const Color(0xFF00C988) : Colors.redAccent,
-                      fontSize: 13,
+                      color: _isError
+                          ? Colors.redAccent
+                          : const Color(0xFF00C988),
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w600,
                     ),
                   ),
                 ],
@@ -843,8 +921,8 @@ class _MainNavigationState extends State<MainNavigation> {
         actions: [
           IconButton(
             icon: const Icon(Icons.send_rounded, color: Color(0xFF0EA5E9)),
-            tooltip: 'Telegram Support',
-            onPressed: () => openExternalUrl('https://t.me/deblevate_admin_bot'),
+            tooltip: 'Chat with Admin',
+            onPressed: () => openAdminPersonalChat(),
           ),
           IconButton(
             icon: const Icon(Icons.logout_rounded, color: Colors.redAccent),
