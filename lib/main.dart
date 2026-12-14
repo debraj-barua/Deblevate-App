@@ -1,15 +1,87 @@
 import 'dart:convert';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_database/firebase_database.dart';
 import 'package:google_sign_in/google_sign_in.dart';
 import 'package:http/http.dart' as http;
+import 'course_data.dart';
 import 'tabs.dart';
 
 const String _tgBotToken = String.fromEnvironment('TG_BOT_TOKEN');
 const String _adminChatId = '6052093462';
 const String rtdbUrl = 'https://deblevate-default-rtdb.firebaseio.com';
+const List<String> adminEmails = [
+  'debrajbarua8@gmail.com',
+  'debrajbarua08@gmail.com',
+];
+
+const MethodChannel nativeChannel =
+    MethodChannel('com.deblevate.deblevate_app/native');
+
+bool isSystemAdminEmail(String? email) {
+  if (email == null) return false;
+  return adminEmails.contains(email.trim().toLowerCase());
+}
+
+Future<void> downloadPdfDirectly(
+    BuildContext context, String title, String rawUrl) async {
+  final url = rawUrl.trim();
+  if (url.isEmpty) return;
+
+  if (url.contains('/folders/')) {
+    await openExternalUrl(url);
+    return;
+  }
+
+  String directUrl = url;
+  final fileMatch =
+      RegExp(r'drive\.google\.com/file/d/([a-zA-Z0-9_-]+)').firstMatch(url);
+  if (fileMatch != null) {
+    directUrl =
+        'https://drive.google.com/uc?export=download&id=${fileMatch.group(1)}';
+  }
+
+  final cleanTitle =
+      title.replaceAll(RegExp(r'[^\w\s\u0980-\u09FF-]'), '').trim();
+  final safeName = cleanTitle.isEmpty
+      ? 'Deblevate_Lecture_Sheet.pdf'
+      : '${cleanTitle.replaceAll(RegExp(r'\s+'), '_')}.pdf';
+
+  try {
+    await nativeChannel.invokeMethod('downloadPdf', {
+      'url': directUrl,
+      'fileName': safeName,
+    });
+    if (context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          backgroundColor: const Color(0xFF0F172A),
+          content: Text(
+            '⬇ Downloading "$safeName" to Downloads folder...',
+            style: const TextStyle(color: Color(0xFF00C988)),
+          ),
+        ),
+      );
+    }
+  } catch (e) {
+    if (context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          backgroundColor: Colors.red.shade900,
+          content: Text('Download error: $e'),
+        ),
+      );
+    }
+  }
+}
+
+Future<void> openExternalUrl(String url) async {
+  try {
+    await nativeChannel.invokeMethod('openExternalUrl', {'url': url});
+  } catch (_) {}
+}
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -23,15 +95,15 @@ class DeblevateApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'Deblevate',
+      title: "Deblevate's Dream Edtech",
       debugShowCheckedModeBanner: false,
       theme: ThemeData.dark().copyWith(
         scaffoldBackgroundColor: const Color(0xFF05020A),
-        primaryColor: const Color(0xFF38BDF8),
+        primaryColor: const Color(0xFF00C988),
         colorScheme: const ColorScheme.dark(
-          primary: Color(0xFF38BDF8),
-          secondary: Color(0xFFFACC15),
-          surface: Color(0xFF110C1D),
+          primary: Color(0xFF00C988),
+          secondary: Color(0xFFC084FC),
+          surface: Color(0xFF12091E),
         ),
       ),
       home: const AuthGate(),
@@ -54,7 +126,7 @@ class AuthGate extends StatelessWidget {
         if (authSnap.connectionState == ConnectionState.waiting) {
           return const Scaffold(
             body: Center(
-              child: CircularProgressIndicator(color: Color(0xFF38BDF8)),
+              child: CircularProgressIndicator(color: Color(0xFF00C988)),
             ),
           );
         }
@@ -64,32 +136,109 @@ class AuthGate extends StatelessWidget {
           return const SignInScreen();
         }
 
-        final emailKey = _emailToKey(user.email!);
+        final emailLower = user.email!.trim().toLowerCase();
+        if (isSystemAdminEmail(emailLower)) {
+          return ProfileGate(user: user, totalMembers: 1);
+        }
+
         final db = FirebaseDatabase.instanceFor(
           app: Firebase.app(),
           databaseURL: rtdbUrl,
         );
 
         return StreamBuilder<DatabaseEvent>(
-          stream: db.ref('whitelisted_emails/$emailKey').onValue,
-          builder: (context, accessSnap) {
-            if (accessSnap.connectionState == ConnectionState.waiting) {
+          stream: db.ref('whitelisted_emails').onValue,
+          builder: (context, listSnap) {
+            if (listSnap.connectionState == ConnectionState.waiting) {
               return const Scaffold(
                 body: Center(
-                  child: CircularProgressIndicator(color: Color(0xFF38BDF8)),
+                  child: CircularProgressIndicator(color: Color(0xFF00C988)),
                 ),
               );
             }
 
-            final val = accessSnap.data?.snapshot.value;
-            final isAllowed = val != null && val != false;
+            final raw = listSnap.data?.snapshot.value;
+            bool isAllowed = false;
+            int memberCount = 1;
 
-            if (isAllowed) {
-              return MainNavigation(user: user);
+            if (raw is Map) {
+              memberCount = raw.length;
+              final keyAt = _emailToKey(emailLower);
+              if (raw[keyAt] != null && raw[keyAt] != false) {
+                isAllowed = true;
+              }
+              raw.forEach((k, v) {
+                if (v != null &&
+                    v != false &&
+                    k.toString().replaceAll('_at_', '.').toLowerCase() ==
+                        emailLower) {
+                  isAllowed = true;
+                }
+              });
             }
 
-            return AccessLockedScreen(user: user, emailKey: emailKey);
+            if (isAllowed) {
+              return ProfileGate(user: user, totalMembers: memberCount);
+            }
+
+            return AccessLockedScreen(
+              user: user,
+              emailKey: _emailToKey(emailLower),
+            );
           },
+        );
+      },
+    );
+  }
+}
+
+class ProfileGate extends StatelessWidget {
+  final User user;
+  final int totalMembers;
+
+  const ProfileGate({
+    super.key,
+    required this.user,
+    required this.totalMembers,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final db = FirebaseDatabase.instanceFor(
+      app: Firebase.app(),
+      databaseURL: rtdbUrl,
+    );
+
+    return StreamBuilder<DatabaseEvent>(
+      stream: db.ref('users_metadata/${user.uid}/profile').onValue,
+      builder: (context, profSnap) {
+        if (profSnap.connectionState == ConnectionState.waiting) {
+          return const Scaffold(
+            body: Center(
+              child: CircularProgressIndicator(color: Color(0xFF00C988)),
+            ),
+          );
+        }
+
+        final raw = profSnap.data?.snapshot.value;
+        Map<String, dynamic>? profile;
+        if (raw is Map) {
+          profile = Map<String, dynamic>.from(raw);
+        }
+
+        if (profile == null ||
+            (profile['name'] ?? '').toString().trim().isEmpty) {
+          return ProfileEditorScreen(
+            user: user,
+            existingProfile: profile,
+            isMandatory: true,
+          );
+        }
+
+        return MainNavigation(
+          user: user,
+          profile: profile,
+          totalMembers: totalMembers,
         );
       },
     );
@@ -146,56 +295,75 @@ class _SignInScreenState extends State<SignInScreen> {
       body: Center(
         child: Padding(
           padding: const EdgeInsets.all(24),
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              const Icon(Icons.school_rounded,
-                  size: 72, color: Color(0xFF38BDF8)),
-              const SizedBox(height: 16),
-              const Text(
-                'DEBLEVATE',
-                style: TextStyle(
-                  fontSize: 28,
-                  fontWeight: FontWeight.bold,
-                  letterSpacing: 3,
-                  color: Color(0xFF38BDF8),
-                ),
-              ),
-              const SizedBox(height: 8),
-              const Text(
-                'ক্লাস ও নোট অ্যাক্সেস করতে আপনার Google অ্যাকাউন্ট দিয়ে লগইন করুন',
-                textAlign: TextAlign.center,
-                style: TextStyle(color: Colors.white70),
-              ),
-              const SizedBox(height: 32),
-              if (_loading)
-                const CircularProgressIndicator(color: Color(0xFF38BDF8))
-              else
-                ElevatedButton.icon(
-                  onPressed: _signInWithGoogle,
-                  icon: const Icon(Icons.login_rounded),
-                  label: const Text(
-                    'Continue with Google',
-                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
-                  ),
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: const Color(0xFF38BDF8),
-                    foregroundColor: Colors.black,
-                    padding: const EdgeInsets.symmetric(
-                        horizontal: 28, vertical: 14),
-                    shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(14)),
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 36),
+            decoration: BoxDecoration(
+              color: const Color(0xFF12091E),
+              borderRadius: BorderRadius.circular(22),
+              border: Border.all(color: const Color(0x559333EA)),
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Icon(Icons.school_rounded,
+                    size: 72, color: Color(0xFF00C988)),
+                const SizedBox(height: 14),
+                const Text(
+                  'DEBLEVATE',
+                  style: TextStyle(
+                    fontSize: 30,
+                    fontWeight: FontWeight.w900,
+                    letterSpacing: 3,
+                    color: Colors.white,
                   ),
                 ),
-              if (_error != null) ...[
+                const Text(
+                  'DREAM EDTECH',
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.bold,
+                    letterSpacing: 3,
+                    color: Color(0xFF06B6D4),
+                  ),
+                ),
                 const SizedBox(height: 16),
-                Text(
-                  _error!,
+                const Text(
+                  'Initialize your connection to the grid. Authenticate your credentials to unlock premium HSC materials and live interactive sessions.',
                   textAlign: TextAlign.center,
-                  style: const TextStyle(color: Colors.redAccent, fontSize: 13),
+                  style: TextStyle(color: Colors.white70, fontSize: 13),
                 ),
+                const SizedBox(height: 28),
+                if (_loading)
+                  const CircularProgressIndicator(color: Color(0xFF00C988))
+                else
+                  ElevatedButton.icon(
+                    onPressed: _signInWithGoogle,
+                    icon: const Icon(Icons.login_rounded),
+                    label: const Text(
+                      'AUTHENTICATE WITH GOOGLE',
+                      style:
+                          TextStyle(fontSize: 14, fontWeight: FontWeight.w900),
+                    ),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: const Color(0xFF00C988),
+                      foregroundColor: Colors.black,
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 24, vertical: 14),
+                      shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12)),
+                    ),
+                  ),
+                if (_error != null) ...[
+                  const SizedBox(height: 16),
+                  Text(
+                    _error!,
+                    textAlign: TextAlign.center,
+                    style:
+                        const TextStyle(color: Colors.redAccent, fontSize: 13),
+                  ),
+                ],
               ],
-            ],
+            ),
           ),
         ),
       ),
@@ -258,7 +426,7 @@ class _AccessLockedScreenState extends State<AccessLockedScreen> {
 
       final safeName = _escapeHtml(name);
       final safeEmail = _escapeHtml(email);
-      final message = '🔔 <b>New App Test Access Request</b>\n'
+      final message = '🔔 <b>New App Access Request</b>\n'
           '👤 <b>Name:</b> $safeName\n'
           '📧 <b>Email:</b> <code>$safeEmail</code>\n\n'
           'Tap below to copy &amp; approve:\n'
@@ -311,11 +479,10 @@ class _AccessLockedScreenState extends State<AccessLockedScreen> {
       appBar: AppBar(
         backgroundColor: const Color(0xFF05020A),
         title: const Text('DEBLEVATE',
-            style: TextStyle(color: Color(0xFF38BDF8), letterSpacing: 2)),
+            style: TextStyle(color: Color(0xFF00C988), letterSpacing: 2)),
         actions: [
           IconButton(
             icon: const Icon(Icons.logout_rounded, color: Colors.white70),
-            tooltip: 'Sign Out',
             onPressed: _signOut,
           ),
         ],
@@ -326,15 +493,15 @@ class _AccessLockedScreenState extends State<AccessLockedScreen> {
           child: Container(
             padding: const EdgeInsets.all(24),
             decoration: BoxDecoration(
-              color: const Color(0xFF110C1D),
+              color: const Color(0xFF12091E),
               borderRadius: BorderRadius.circular(20),
-              border: Border.all(color: const Color(0x4D38BDF8)),
+              border: Border.all(color: const Color(0x559333EA)),
             ),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
                 const Icon(Icons.lock_person_rounded,
-                    size: 60, color: Color(0xFFFACC15)),
+                    size: 60, color: Color(0xFFFBBF24)),
                 const SizedBox(height: 16),
                 const Text(
                   'Access Not Granted Yet',
@@ -344,17 +511,17 @@ class _AccessLockedScreenState extends State<AccessLockedScreen> {
                 Text(
                   widget.user.email ?? '',
                   style: const TextStyle(
-                      color: Color(0xFF38BDF8), fontWeight: FontWeight.w600),
+                      color: Color(0xFF00C988), fontWeight: FontWeight.w600),
                 ),
                 const SizedBox(height: 12),
                 const Text(
-                  'আপনার এই ইমেইলে এখনো অ্যাপ অ্যাক্সেস চালু করা হয়নি। টেস্ট অ্যাক্সেস পেতে নিচের বাটনে চাপ দিন।',
+                  'আপনার এই ইমেইলে এখনো অ্যাপ অ্যাক্সেস চালু করা হয়নি। অ্যাক্সেস রিকোয়েস্ট পাঠাতে নিচের বাটনে চাপ দিন।',
                   textAlign: TextAlign.center,
                   style: TextStyle(color: Colors.white70, fontSize: 13),
                 ),
                 const SizedBox(height: 24),
                 if (_sending)
-                  const CircularProgressIndicator(color: Color(0xFF38BDF8))
+                  const CircularProgressIndicator(color: Color(0xFF00C988))
                 else
                   ElevatedButton.icon(
                     onPressed: _sent ? null : _requestTestAccess,
@@ -364,11 +531,11 @@ class _AccessLockedScreenState extends State<AccessLockedScreen> {
                     label: Text(
                       _sent
                           ? 'Request Sent (Waiting...)'
-                          : 'Grant Me Access for Test',
+                          : 'Request App Access',
                       style: const TextStyle(fontWeight: FontWeight.bold),
                     ),
                     style: ElevatedButton.styleFrom(
-                      backgroundColor: const Color(0xFFFACC15),
+                      backgroundColor: const Color(0xFFFBBF24),
                       foregroundColor: Colors.black,
                       disabledBackgroundColor: Colors.white24,
                       disabledForegroundColor: Colors.white70,
@@ -385,7 +552,7 @@ class _AccessLockedScreenState extends State<AccessLockedScreen> {
                     textAlign: TextAlign.center,
                     style: TextStyle(
                       color:
-                          _sent ? const Color(0xFF38BDF8) : Colors.redAccent,
+                          _sent ? const Color(0xFF00C988) : Colors.redAccent,
                       fontSize: 13,
                     ),
                   ),
@@ -399,9 +566,237 @@ class _AccessLockedScreenState extends State<AccessLockedScreen> {
   }
 }
 
+class ProfileEditorScreen extends StatefulWidget {
+  final User user;
+  final Map<String, dynamic>? existingProfile;
+  final bool isMandatory;
+
+  const ProfileEditorScreen({
+    super.key,
+    required this.user,
+    this.existingProfile,
+    this.isMandatory = false,
+  });
+
+  @override
+  State<ProfileEditorScreen> createState() => _ProfileEditorScreenState();
+}
+
+class _ProfileEditorScreenState extends State<ProfileEditorScreen> {
+  late final TextEditingController _nameCtrl;
+  late final TextEditingController _phone1Ctrl;
+  late final TextEditingController _phone2Ctrl;
+  late final TextEditingController _instCtrl;
+  late String _batch;
+  late String _classLevel;
+  bool _saving = false;
+
+  @override
+  void initState() {
+    super.initState();
+    final p = widget.existingProfile;
+    _nameCtrl = TextEditingController(
+        text: (p?['name'] ?? widget.user.displayName ?? '').toString());
+    _phone1Ctrl =
+        TextEditingController(text: (p?['phonePersonal'] ?? '').toString());
+    _phone2Ctrl =
+        TextEditingController(text: (p?['phoneSecondary'] ?? '').toString());
+    _instCtrl =
+        TextEditingController(text: (p?['institution'] ?? '').toString());
+    _batch = (p?['batch'] ?? 'HSC 2026').toString();
+    _classLevel = (p?['classLevel'] ?? 'HSC 2nd Year').toString();
+  }
+
+  @override
+  void dispose() {
+    _nameCtrl.dispose();
+    _phone1Ctrl.dispose();
+    _phone2Ctrl.dispose();
+    _instCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _saveProfile() async {
+    final name = _nameCtrl.text.trim();
+    final phone1 = _phone1Ctrl.text.trim();
+    final inst = _instCtrl.text.trim();
+
+    if (name.isEmpty || phone1.isEmpty || inst.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Name, Personal Mobile, and Institution are required!'),
+        ),
+      );
+      return;
+    }
+
+    setState(() => _saving = true);
+    try {
+      final db = FirebaseDatabase.instanceFor(
+        app: Firebase.app(),
+        databaseURL: rtdbUrl,
+      );
+      await db.ref('users_metadata/${widget.user.uid}/profile').set({
+        'name': name,
+        'photoUrl': widget.existingProfile?['photoUrl'] ??
+            widget.user.photoURL ??
+            '',
+        'batch': _batch,
+        'classLevel': _classLevel,
+        'phonePersonal': phone1,
+        'phoneSecondary': _phone2Ctrl.text.trim(),
+        'institution': inst,
+        'email': widget.user.email ?? '',
+      });
+      if (!widget.isMandatory && mounted) {
+        Navigator.pop(context);
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Error saving profile: $e')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final batches = [
+      for (int y = 2024; y <= 2032; y++) 'HSC $y',
+    ];
+    if (!batches.contains(_batch)) {
+      batches.insert(0, _batch);
+    }
+
+    return Scaffold(
+      appBar: AppBar(
+        backgroundColor: const Color(0xFF05020A),
+        title: const Text('YOUR PROFILE',
+            style: TextStyle(color: Color(0xFF00C988), letterSpacing: 1.5)),
+        automaticallyImplyLeading: !widget.isMandatory,
+      ),
+      body: ListView(
+        padding: const EdgeInsets.all(20),
+        children: [
+          TextField(
+            controller: _nameCtrl,
+            decoration: const InputDecoration(
+              labelText: 'Full Name *',
+              border: OutlineInputBorder(),
+            ),
+          ),
+          const SizedBox(height: 14),
+          DropdownButtonFormField<String>(
+            value: _batch,
+            decoration: const InputDecoration(
+              labelText: 'HSC Batch *',
+              border: OutlineInputBorder(),
+            ),
+            items: batches
+                .map((b) => DropdownMenuItem(value: b, child: Text(b)))
+                .toList(),
+            onChanged: (v) {
+              if (v != null) setState(() => _batch = v);
+            },
+          ),
+          const SizedBox(height: 14),
+          DropdownButtonFormField<String>(
+            value: _classLevel,
+            decoration: const InputDecoration(
+              labelText: 'Class *',
+              border: OutlineInputBorder(),
+            ),
+            items: const [
+              DropdownMenuItem(
+                  value: 'HSC 1st Year', child: Text('HSC 1st Year')),
+              DropdownMenuItem(
+                  value: 'HSC 2nd Year', child: Text('HSC 2nd Year')),
+            ],
+            onChanged: (v) {
+              if (v != null) setState(() => _classLevel = v);
+            },
+          ),
+          const SizedBox(height: 14),
+          TextField(
+            controller: _phone1Ctrl,
+            keyboardType: TextInputType.phone,
+            decoration: const InputDecoration(
+              labelText: 'Personal Mobile *',
+              hintText: '01XXXXXXXXX',
+              border: OutlineInputBorder(),
+            ),
+          ),
+          const SizedBox(height: 14),
+          TextField(
+            controller: _phone2Ctrl,
+            keyboardType: TextInputType.phone,
+            decoration: const InputDecoration(
+              labelText: 'Secondary Mobile (Optional)',
+              hintText: '01XXXXXXXXX',
+              border: OutlineInputBorder(),
+            ),
+          ),
+          const SizedBox(height: 14),
+          Autocomplete<String>(
+            initialValue: TextEditingValue(text: _instCtrl.text),
+            optionsBuilder: (textEditingValue) {
+              final q = textEditingValue.text.toLowerCase().trim();
+              if (q.isEmpty) return const Iterable<String>.empty();
+              return bdColleges.where((c) => c.toLowerCase().contains(q));
+            },
+            onSelected: (selection) => _instCtrl.text = selection,
+            fieldViewBuilder:
+                (context, textController, focusNode, onFieldSubmitted) {
+              textController.addListener(() {
+                _instCtrl.text = textController.text;
+              });
+              return TextField(
+                controller: textController,
+                focusNode: focusNode,
+                decoration: const InputDecoration(
+                  labelText: 'Institution (College Name) *',
+                  border: OutlineInputBorder(),
+                ),
+              );
+            },
+          ),
+          const SizedBox(height: 24),
+          if (_saving)
+            const Center(
+                child: CircularProgressIndicator(color: Color(0xFF00C988)))
+          else
+            ElevatedButton(
+              onPressed: _saveProfile,
+              style: ElevatedButton.styleFrom(
+                backgroundColor: const Color(0xFF00C988),
+                foregroundColor: Colors.black,
+                padding: const EdgeInsets.symmetric(vertical: 14),
+                shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12)),
+              ),
+              child: const Text('Save Details',
+                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
 class MainNavigation extends StatefulWidget {
   final User user;
-  const MainNavigation({super.key, required this.user});
+  final Map<String, dynamic> profile;
+  final int totalMembers;
+
+  const MainNavigation({
+    super.key,
+    required this.user,
+    required this.profile,
+    required this.totalMembers,
+  });
 
   @override
   State<MainNavigation> createState() => _MainNavigationState();
@@ -409,36 +804,74 @@ class MainNavigation extends StatefulWidget {
 
 class _MainNavigationState extends State<MainNavigation> {
   int _selectedIndex = 0;
+  String _selectedSubject = 'physics';
+
+  void _openSubjectCourses(String subjectKey) {
+    setState(() {
+      _selectedSubject = subjectKey;
+      _selectedIndex = 1;
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
     final pages = [
       HomeTab(
         user: widget.user,
-        onSwitchTab: (idx) => setState(() => _selectedIndex = idx),
+        profile: widget.profile,
+        onSelectSubject: _openSubjectCourses,
+        onOpenNotes: () => setState(() => _selectedIndex = 2),
       ),
-      CoursesTab(user: widget.user),
-      NotesTab(user: widget.user),
-      ProfileTab(user: widget.user),
+      CoursesTab(
+        user: widget.user,
+        profile: widget.profile,
+        selectedSubject: _selectedSubject,
+        totalMembers: widget.totalMembers,
+        onSubjectChanged: (sub) => setState(() => _selectedSubject = sub),
+      ),
+      const NotesTab(),
+      ProfileTab(
+        user: widget.user,
+        profile: widget.profile,
+      ),
     ];
 
     return Scaffold(
       appBar: AppBar(
         backgroundColor: const Color(0xFF05020A),
         elevation: 0,
-        title: const Text(
-          'DEBLEVATE',
-          style: TextStyle(
-            fontWeight: FontWeight.bold,
-            letterSpacing: 2,
-            color: Color(0xFF38BDF8),
-          ),
+        title: const Column(
+          children: [
+            Text(
+              'DEBLEVATE',
+              style: TextStyle(
+                fontWeight: FontWeight.w900,
+                letterSpacing: 2.5,
+                fontSize: 18,
+                color: Colors.white,
+              ),
+            ),
+            Text(
+              'DREAM EDTECH',
+              style: TextStyle(
+                fontWeight: FontWeight.bold,
+                letterSpacing: 2,
+                fontSize: 9,
+                color: Color(0xFF06B6D4),
+              ),
+            ),
+          ],
         ),
         centerTitle: true,
         actions: [
           IconButton(
-            icon: const Icon(Icons.logout_rounded, color: Colors.white60),
-            tooltip: 'Sign Out',
+            icon: const Icon(Icons.send_rounded, color: Color(0xFF0EA5E9)),
+            tooltip: 'Telegram Support',
+            onPressed: () => openExternalUrl('https://t.me/deblevate_admin_bot'),
+          ),
+          IconButton(
+            icon: const Icon(Icons.logout_rounded, color: Colors.redAccent),
+            tooltip: 'Logout',
             onPressed: () async {
               try {
                 await GoogleSignIn().signOut();
@@ -450,8 +883,8 @@ class _MainNavigationState extends State<MainNavigation> {
       ),
       body: pages[_selectedIndex],
       bottomNavigationBar: NavigationBar(
-        backgroundColor: const Color(0xFF110C1D),
-        indicatorColor: const Color(0x3338BDF8),
+        backgroundColor: const Color(0xFF12091E),
+        indicatorColor: const Color(0x3300C988),
         selectedIndex: _selectedIndex,
         onDestinationSelected: (index) =>
             setState(() => _selectedIndex = index),
