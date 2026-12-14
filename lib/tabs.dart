@@ -112,47 +112,142 @@ class HomeTab extends StatelessWidget {
             ],
           ),
         ),
-        const SizedBox(height: 20),
-        const Text('Subjects (33 Premium Courses)',
-            style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
-        const SizedBox(height: 12),
+        const SizedBox(height: 22),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            const Text('Explore Subjects',
+                style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800)),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+              decoration: BoxDecoration(
+                color: const Color(0x2200C988),
+                borderRadius: BorderRadius.circular(20),
+                border: Border.all(color: const Color(0x5500C988)),
+              ),
+              child: Text(
+                '${allCourses.length} Premium Courses',
+                style: const TextStyle(
+                    color: Color(0xFF00C988),
+                    fontSize: 11,
+                    fontWeight: FontWeight.bold),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 14),
         GridView.builder(
           itemCount: subjectCategories.length,
           shrinkWrap: true,
           physics: const NeverScrollableScrollPhysics(),
           gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
             crossAxisCount: 2,
-            mainAxisSpacing: 12,
-            crossAxisSpacing: 12,
-            childAspectRatio: 1.55,
+            mainAxisSpacing: 14,
+            crossAxisSpacing: 14,
+            childAspectRatio: 1.18,
           ),
           itemBuilder: (context, index) {
             final cat = subjectCategories[index];
-            final count = allCourses.where((c) => c.subject == cat.key).length;
+            final subCourses =
+                allCourses.where((c) => c.subject == cat.key).toList();
+            final count = subCourses.length;
+            int totalClasses = 0;
+            for (final c in subCourses) {
+              totalClasses += c.playableModules.length;
+            }
+
             return InkWell(
               onTap: () => onSelectSubject(cat.key),
-              borderRadius: BorderRadius.circular(16),
+              borderRadius: BorderRadius.circular(20),
               child: Container(
                 padding: const EdgeInsets.all(14),
                 decoration: BoxDecoration(
-                  color: const Color(0xFF12091E),
-                  borderRadius: BorderRadius.circular(16),
-                  border: Border.all(color: cat.color.withValues(alpha: 0.45)),
+                  gradient: LinearGradient(
+                    colors: [
+                      cat.color.withValues(alpha: 0.20),
+                      const Color(0xFF12091E),
+                    ],
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                  ),
+                  borderRadius: BorderRadius.circular(20),
+                  border: Border.all(color: cat.color.withValues(alpha: 0.55)),
+                  boxShadow: [
+                    BoxShadow(
+                      color: cat.color.withValues(alpha: 0.14),
+                      blurRadius: 12,
+                      offset: const Offset(0, 5),
+                    ),
+                  ],
                 ),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    Icon(cat.icon, color: cat.color, size: 28),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Container(
+                          width: 54,
+                          height: 54,
+                          decoration: BoxDecoration(
+                            color: cat.color.withValues(alpha: 0.18),
+                            borderRadius: BorderRadius.circular(16),
+                            border: Border.all(
+                              color: cat.color.withValues(alpha: 0.5),
+                              width: 1.2,
+                            ),
+                          ),
+                          child: Icon(cat.icon, color: cat.color, size: 32),
+                        ),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 8, vertical: 3),
+                          decoration: BoxDecoration(
+                            color: Colors.black38,
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          child: Text(
+                            '$count ${count == 1 ? 'Course' : 'Courses'}',
+                            style: TextStyle(
+                              color: cat.color,
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
                     Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text(cat.label,
-                            style: const TextStyle(
-                                fontWeight: FontWeight.bold, fontSize: 15)),
-                        Text('$count Courses',
-                            style: const TextStyle(
-                                color: Colors.white60, fontSize: 12)),
+                        Text(
+                          cat.label,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontWeight: FontWeight.w800,
+                            fontSize: 15.5,
+                            color: Colors.white,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Text(
+                              '$totalClasses Classes',
+                              style: const TextStyle(
+                                  color: Colors.white60, fontSize: 11.5),
+                            ),
+                            Icon(
+                              Icons.arrow_forward_rounded,
+                              size: 16,
+                              color: cat.color,
+                            ),
+                          ],
+                        ),
                       ],
                     ),
                   ],
