@@ -28,19 +28,37 @@ jobs:
       - name: Add Internet Permission
         run: sed -i 's/<application/<uses-permission android:name="android.permission.INTERNET"\/>\n    <application/' android/app/src/main/AndroidManifest.xml
 
-      - name: Disable Release Lint Crash
+      - name: Configure Firebase and Gradle
         run: |
-          if [ -f android/app/build.gradle.kts ]; then
-            printf '\nandroid {\n    lint {\n        checkReleaseBuilds = false\n        abortOnError = false\n    }\n}\n' >> android/app/build.gradle.kts
-          elif [ -f android/app/build.gradle ]; then
-            printf '\nandroid {\n    lintOptions {\n        checkReleaseBuilds false\n        abortOnError false\n    }\n}\n' >> android/app/build.gradle
-          fi
+          cp google-services.json android/app/google-services.json
+          python3 -c '
+          import pathlib
+
+          s_kts = pathlib.Path("android/settings.gradle.kts")
+          if s_kts.exists():
+              txt = s_kts.read_text()
+              if "com.google.gms.google-services" not in txt:
+                  txt = txt.replace("plugins {", "plugins {\n    id(\"com.google.gms.google-services\") version \"4.4.2\" apply false", 1)
+                  s_kts.write_text(txt)
+
+          a_kts = pathlib.Path("android/app/build.gradle.kts")
+          if a_kts.exists():
+              txt = a_kts.read_text()
+              if "com.google.gms.google-services" not in txt:
+                  txt = txt.replace("plugins {", "plugins {\n    id(\"com.google.gms.google-services\")", 1)
+              txt = txt.replace("minSdk = flutter.minSdkVersion", "minSdk = 23")
+              txt += "\nandroid {\n    lint {\n        checkReleaseBuilds = false\n        abortOnError = false\n    }\n}\n"
+              a_kts.write_text(txt)
+          '
 
       - name: Install dependencies
         run: flutter pub get
 
       - name: Build APK
-        run: flutter build apk --release
+        run: flutter build apk --release --dart-define=TG_BOT_TOKEN=${{ secrets.TG_BOT_TOKEN }}
+
+      - name: Print Signing SHA-1 for Firebase
+        run: keytool -list -v -keystore ~/.android/debug.keystore -alias androiddebugkey -storepass android -keypass android | grep SHA1 || true
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
