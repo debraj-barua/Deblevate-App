@@ -1,372 +1,806 @@
-import 'dart:convert';
-import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:firebase_core/firebase_core.dart';
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_database/firebase_database.dart';
-import 'package:http/http.dart' as http;
+import 'course_data.dart';
 import 'main.dart';
+import 'video_player_screen.dart';
+import 'updater.dart';
 
+typedef StringMap = Map<String, String>;
 typedef DynamicMap = Map<String, dynamic>;
 
-const String _githubRepo = String.fromEnvironment('GITHUB_REPO');
+class HomeTab extends StatelessWidget {
+  final User user;
+  final DynamicMap profile;
+  final ValueChanged<String> onSelectSubject;
+  final VoidCallback onOpenNotes;
 
-class AppUpdater {
-  static bool _checkedOnLaunch = false;
+  const HomeTab({
+    super.key,
+    required this.user,
+    required this.profile,
+    required this.onSelectSubject,
+    required this.onOpenNotes,
+  });
 
-  static Future<DynamicMap> getInstalledVersion() async {
-    try {
-      final res = await nativeChannel.invokeMethod('getAppVersion');
-      if (res is Map) {
-        return {
-          'versionName': (res['versionName'] ?? '1.0.0').toString(),
-          'versionCode': (res['versionCode'] as num?)?.toInt() ?? 1,
-        };
-      }
-    } catch (_) {}
-    return {'versionName': '1.0.0', 'versionCode': 1};
-  }
+  @override
+  Widget build(BuildContext context) {
+    final studentName =
+        (profile['name'] ?? user.displayName ?? 'Student').toString();
 
-  static Future<void> checkForUpdate(
-    BuildContext context, {
-    bool silent = false,
-  }) async {
-    if (silent && _checkedOnLaunch) return;
-    if (silent) _checkedOnLaunch = true;
-
-    final current = await getInstalledVersion();
-    final int currentCode = current['versionCode'] as int;
-
-    int latestCode = currentCode;
-    String latestVersion = current['versionName'] as String;
-    String downloadUrl = '';
-    String releaseNotes = 'New classes, PDF sheets, and performance updates.';
-
-    try {
-      final db = FirebaseDatabase.instanceFor(
-        app: Firebase.app(),
-        databaseURL: rtdbUrl,
-      );
-      final snap = await db.ref('app_update').get();
-      final raw = snap.value;
-      if (raw is Map) {
-        final fbCode = int.tryParse((raw['versionCode'] ?? '0').toString()) ?? 0;
-        final fbUrl = (raw['apkUrl'] ?? '').toString().trim();
-        if (fbCode > latestCode && fbUrl.isNotEmpty) {
-          latestCode = fbCode;
-          latestVersion = (raw['versionName'] ?? '1.0.$fbCode').toString();
-          downloadUrl = fbUrl;
-          if ((raw['notes'] ?? '').toString().trim().isNotEmpty) {
-            releaseNotes = raw['notes'].toString().trim();
-          }
-        }
-      }
-    } catch (_) {}
-
-    if (_githubRepo.isNotEmpty) {
-      try {
-        final res = await http.get(
-          Uri.parse('https://api.github.com/repos/$_githubRepo/releases/latest'),
-          headers: {'Accept': 'application/vnd.github+json'},
-        );
-        if (res.statusCode == 200) {
-          final data = jsonDecode(res.body) as DynamicMap;
-          final tag = (data['tag_name'] ?? '').toString();
-          final numMatch = RegExp(r'(\d+)$').firstMatch(tag);
-          final ghCode =
-              numMatch != null ? int.tryParse(numMatch.group(1)!) ?? 0 : 0;
-
-          final assets = data['assets'];
-          String assetUrl = '';
-          if (assets is List) {
-            for (final a in assets) {
-              if (a is Map &&
-                  (a['name'] ?? '').toString().toLowerCase().endsWith('.apk')) {
-                assetUrl = (a['browser_download_url'] ?? '').toString();
-                break;
-              }
-            }
-          }
-
-          if (ghCode > latestCode && assetUrl.isNotEmpty) {
-            latestCode = ghCode;
-            latestVersion = tag.replaceFirst(RegExp(r'^v'), '');
-            downloadUrl = assetUrl;
-            final body = (data['body'] ?? '').toString().trim();
-            if (body.isNotEmpty) releaseNotes = body;
-          }
-        }
-      } catch (_) {}
-    }
-
-    if (!context.mounted) return;
-
-    if (latestCode > currentCode && downloadUrl.isNotEmpty) {
-      _showUpdateDialog(
-        context,
-        latestVersion: latestVersion,
-        releaseNotes: releaseNotes,
-        downloadUrl: downloadUrl,
-      );
-    } else if (!silent) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          backgroundColor: const Color(0xFF12091E),
-          content: Text(
-            '✅ You are using the latest version (v${current['versionName']})',
-            style: const TextStyle(color: Color(0xFF00C988)),
-          ),
-        ),
-      );
-    }
-  }
-
-  static void _showUpdateDialog(
-    BuildContext context, {
-    required String latestVersion,
-    required String releaseNotes,
-    required String downloadUrl,
-  }) {
-    showDialog(
-      context: context,
-      barrierDismissible: false,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: const Color(0xFF12091E),
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(18),
-          side: const BorderSide(color: Color(0xFF00C988)),
-        ),
-        title: Row(
-          children: [
-            const Icon(Icons.system_update_rounded, color: Color(0xFF00C988)),
-            const SizedBox(width: 8),
-            Expanded(
-              child: Text(
-                'Update Available (v$latestVersion)',
-                style: const TextStyle(
-                  color: Colors.white,
-                  fontSize: 16,
-                  fontWeight: FontWeight.bold,
-                ),
-              ),
+    return ListView(
+      padding: const EdgeInsets.all(16),
+      children: [
+        Container(
+          padding: const EdgeInsets.all(20),
+          decoration: BoxDecoration(
+            gradient: const LinearGradient(
+              colors: [Color(0xFF1E1035), Color(0xFF0A0514)],
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
             ),
-          ],
-        ),
-        content: Text(
-          releaseNotes,
-          style: const TextStyle(color: Colors.white70, fontSize: 13),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Later', style: TextStyle(color: Colors.white54)),
+            borderRadius: BorderRadius.circular(20),
+            border: Border.all(color: const Color(0x66C084FC)),
           ),
-          ElevatedButton.icon(
-            style: ElevatedButton.styleFrom(
-              backgroundColor: const Color(0xFF00C988),
-              foregroundColor: Colors.black,
-            ),
-            onPressed: () {
-              Navigator.pop(ctx);
-              _downloadAndInstall(context, downloadUrl);
-            },
-            icon: const Icon(Icons.download_rounded, size: 18),
-            label: const Text('Update Now',
-                style: TextStyle(fontWeight: FontWeight.bold)),
-          ),
-        ],
-      ),
-    );
-  }
-
-  static Future<void> _downloadAndInstall(
-    BuildContext context,
-    String rawUrl,
-  ) async {
-    String url = rawUrl.trim();
-    final driveMatch =
-        RegExp(r'drive\.google\.com/file/d/([a-zA-Z0-9_-]+)').firstMatch(url);
-    if (driveMatch != null) {
-      url =
-          'https://drive.google.com/uc?export=download&id=${driveMatch.group(1)}';
-    }
-
-    double progress = 0;
-    StateSetter? dialogSetState;
-
-    showDialog(
-      context: context,
-      barrierDismissible: false,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setState) {
-          dialogSetState = setState;
-          final pct = (progress * 100).clamp(0, 100).toInt();
-          return AlertDialog(
-            backgroundColor: const Color(0xFF12091E),
-            title: const Text(
-              'Downloading Update...',
-              style: TextStyle(color: Color(0xFF00C988), fontSize: 16),
-            ),
-            content: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                LinearProgressIndicator(
-                  value: progress > 0 ? progress : null,
-                  color: const Color(0xFF00C988),
-                  backgroundColor: Colors.white12,
-                ),
-                const SizedBox(height: 12),
-                Text(
-                  progress > 0 ? '$pct% downloaded' : 'Connecting...',
-                  style: const TextStyle(color: Colors.white70, fontSize: 13),
-                ),
-              ],
-            ),
-          );
-        },
-      ),
-    );
-
-    final client = http.Client();
-    try {
-      final cachePath = await nativeChannel.invokeMethod('getCacheDir') as String;
-      final apkFile = File('$cachePath/deblevate_update.apk');
-      if (await apkFile.exists()) {
-        await apkFile.delete();
-      }
-
-      final request = http.Request('GET', Uri.parse(url));
-      final response = await client.send(request);
-      if (response.statusCode != 200) {
-        throw Exception('HTTP ${response.statusCode}');
-      }
-
-      final totalBytes = response.contentLength ?? 0;
-      int receivedBytes = 0;
-      final sink = apkFile.openWrite();
-
-      await for (final chunk in response.stream) {
-        sink.add(chunk);
-        receivedBytes += chunk.length;
-        if (totalBytes > 0 && dialogSetState != null) {
-          dialogSetState!(() {
-            progress = receivedBytes / totalBytes;
-          });
-        }
-      }
-      await sink.close();
-
-      if (context.mounted) {
-        Navigator.of(context, rootNavigator: true).pop();
-      }
-
-      final status = await nativeChannel.invokeMethod('installApk', {
-        'filePath': apkFile.path,
-      });
-
-      if (status == 'PERMISSION_REQUIRED' && context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            backgroundColor: Color(0xFF12091E),
-            content: Text(
-              'Allow "Install unknown apps" for Deblevate, then tap Update again.',
-              style: TextStyle(color: Color(0xFFFBBF24)),
-            ),
-          ),
-        );
-      }
-    } catch (e) {
-      if (context.mounted) {
-        Navigator.of(context, rootNavigator: true).pop();
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            backgroundColor: Colors.red.shade900,
-            content: Text('Update download failed: $e'),
-          ),
-        );
-      }
-    } finally {
-      client.close();
-    }
-  }
-
-  static Future<void> showAdminPublishDialog(BuildContext context) async {
-    final current = await getInstalledVersion();
-    final nextCode = (current['versionCode'] as int) + 1;
-    final verCtrl = TextEditingController(text: '1.0.$nextCode');
-    final codeCtrl = TextEditingController(text: '$nextCode');
-    final urlCtrl = TextEditingController();
-    final notesCtrl = TextEditingController(
-      text: 'New classes & PDF materials added!',
-    );
-
-    if (!context.mounted) return;
-    showDialog(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: const Color(0xFF12091E),
-        title: const Text(
-          'Publish App Update',
-          style: TextStyle(color: Color(0xFFFBBF24), fontSize: 17),
-        ),
-        content: SingleChildScrollView(
           child: Column(
-            mainAxisSize: MainAxisSize.min,
             children: [
-              TextField(
-                controller: verCtrl,
-                decoration: const InputDecoration(labelText: 'Version Name'),
+              Text(
+                'স্বাগতম, $studentName',
+                style: const TextStyle(
+                    color: Color(0xFF00C988),
+                    fontWeight: FontWeight.bold,
+                    fontSize: 15),
               ),
-              TextField(
-                controller: codeCtrl,
-                keyboardType: TextInputType.number,
-                decoration: const InputDecoration(
-                    labelText: 'Build Number (must be > current)'),
+              const SizedBox(height: 10),
+              const Text(
+                '"তোমার স্বপ্নগুলো আকাশ ছোঁয়ার অপেক্ষায়, শুধু সঠিক দিকনির্দেশনা আর কঠোর পরিশ্রমের প্রয়োজন।"',
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                    color: Colors.white,
+                    fontWeight: FontWeight.w700,
+                    fontSize: 14,
+                    height: 1.5),
               ),
-              TextField(
-                controller: urlCtrl,
-                decoration: const InputDecoration(
-                    labelText: 'Direct APK Download Link'),
+              const SizedBox(height: 10),
+              const Text(
+                'BEST OF LUCK FOR HSC!',
+                style: TextStyle(
+                    color: Color(0xFFC084FC),
+                    fontWeight: FontWeight.w900,
+                    letterSpacing: 1.5,
+                    fontSize: 13),
               ),
-              TextField(
-                controller: notesCtrl,
-                decoration: const InputDecoration(labelText: 'What is new?'),
+              const SizedBox(height: 16),
+              Row(
+                children: [
+                  Expanded(
+                    child: ElevatedButton.icon(
+                      onPressed: () => onSelectSubject('physics'),
+                      icon: const Icon(Icons.play_arrow_rounded),
+                      label: const Text('All Courses',
+                          style: TextStyle(fontWeight: FontWeight.bold)),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: const Color(0xFF00C988),
+                        foregroundColor: Colors.black,
+                        padding: const EdgeInsets.symmetric(vertical: 12),
+                        shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(12)),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      onPressed: onOpenNotes,
+                      icon: const Icon(Icons.picture_as_pdf_rounded,
+                          color: Color(0xFFFBBF24)),
+                      label: const Text('All PDF Sheets',
+                          style: TextStyle(
+                              color: Color(0xFFFBBF24),
+                              fontWeight: FontWeight.bold)),
+                      style: OutlinedButton.styleFrom(
+                        side: const BorderSide(color: Color(0x80FBBF24)),
+                        padding: const EdgeInsets.symmetric(vertical: 12),
+                        shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(12)),
+                      ),
+                    ),
+                  ),
+                ],
               ),
             ],
           ),
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Cancel'),
+        const SizedBox(height: 20),
+        const Text('Subjects (33 Premium Courses)',
+            style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+        const SizedBox(height: 12),
+        GridView.builder(
+          itemCount: subjectCategories.length,
+          shrinkWrap: true,
+          physics: const NeverScrollableScrollPhysics(),
+          gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+            crossAxisCount: 2,
+            mainAxisSpacing: 12,
+            crossAxisSpacing: 12,
+            childAspectRatio: 1.55,
           ),
-          ElevatedButton(
-            style: ElevatedButton.styleFrom(
-              backgroundColor: const Color(0xFFFBBF24),
-              foregroundColor: Colors.black,
-            ),
-            onPressed: () async {
-              final link = urlCtrl.text.trim();
-              final code = int.tryParse(codeCtrl.text.trim()) ?? nextCode;
-              if (link.isEmpty) return;
+          itemBuilder: (context, index) {
+            final cat = subjectCategories[index];
+            final count = allCourses.where((c) => c.subject == cat.key).length;
+            return InkWell(
+              onTap: () => onSelectSubject(cat.key),
+              borderRadius: BorderRadius.circular(16),
+              child: Container(
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF12091E),
+                  borderRadius: BorderRadius.circular(16),
+                  border: Border.all(color: cat.color.withValues(alpha: 0.45)),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Icon(cat.icon, color: cat.color, size: 28),
+                    Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(cat.label,
+                            style: const TextStyle(
+                                fontWeight: FontWeight.bold, fontSize: 15)),
+                        Text('$count Courses',
+                            style: const TextStyle(
+                                color: Colors.white60, fontSize: 12)),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
+        ),
+        const SizedBox(height: 20),
+        Container(
+          padding: const EdgeInsets.all(16),
+          decoration: BoxDecoration(
+            color: const Color(0xFF12091E),
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: Colors.white12),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text('Support & Official Channels',
+                  style: TextStyle(
+                      fontWeight: FontWeight.bold, color: Color(0xFF00C988))),
+              const SizedBox(height: 10),
+              ListTile(
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                leading:
+                    const Icon(Icons.send_rounded, color: Color(0xFF0EA5E9)),
+                title: const Text('Telegram: @deblevate_admin_bot'),
+                onTap: () => openExternalUrl('https://t.me/deblevate_admin_bot'),
+              ),
+              ListTile(
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                leading: const Icon(Icons.play_circle_filled_rounded,
+                    color: Colors.redAccent),
+                title: const Text('YouTube: Deblevate'),
+                onTap: () => openExternalUrl(
+                    'https://www.youtube.com/@debraj_barua-2006'),
+              ),
+              const ListTile(
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                leading: Icon(Icons.phone_rounded, color: Color(0xFF00C988)),
+                title: Text('Support Line: 01985334948'),
+              ),
+              const SizedBox(height: 6),
+              const Text(
+                'Copyright © 2026 Deblevate Dream Edtech • Engineered by Deblevate Lab™',
+                style: TextStyle(color: Colors.white54, fontSize: 11),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}
 
-              final db = FirebaseDatabase.instanceFor(
-                app: Firebase.app(),
-                databaseURL: rtdbUrl,
+class CoursesTab extends StatelessWidget {
+  final User user;
+  final DynamicMap profile;
+  final String selectedSubject;
+  final int totalMembers;
+  final ValueChanged<String> onSubjectChanged;
+
+  const CoursesTab({
+    super.key,
+    required this.user,
+    required this.profile,
+    required this.selectedSubject,
+    required this.totalMembers,
+    required this.onSubjectChanged,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final activeCat = subjectCategories.firstWhere(
+      (c) => c.key == selectedSubject,
+      orElse: () => subjectCategories.first,
+    );
+    final filtered =
+        allCourses.where((c) => c.subject == selectedSubject).toList();
+
+    return Column(
+      children: [
+        SizedBox(
+          height: 52,
+          child: ListView.builder(
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            itemCount: subjectCategories.length,
+            itemBuilder: (context, index) {
+              final cat = subjectCategories[index];
+              final isSelected = cat.key == selectedSubject;
+              return Padding(
+                padding: const EdgeInsets.only(right: 8),
+                child: ChoiceChip(
+                  label: Text(cat.label),
+                  selected: isSelected,
+                  selectedColor: cat.color,
+                  backgroundColor: const Color(0xFF12091E),
+                  labelStyle: TextStyle(
+                    color: isSelected
+                        ? (cat.key == 'chemistry' || cat.key == 'biology'
+                            ? Colors.black
+                            : Colors.white)
+                        : Colors.white70,
+                    fontWeight: FontWeight.bold,
+                    fontSize: 12,
+                  ),
+                  onSelected: (_) => onSubjectChanged(cat.key),
+                ),
               );
-              await db.ref('app_update').set({
-                'versionName': verCtrl.text.trim(),
-                'versionCode': code,
-                'apkUrl': link,
-                'notes': notesCtrl.text.trim(),
-              });
-              if (ctx.mounted) Navigator.pop(ctx);
             },
-            child: const Text('Publish',
-                style: TextStyle(fontWeight: FontWeight.bold)),
+          ),
+        ),
+        Expanded(
+          child: ListView.builder(
+            padding: const EdgeInsets.all(14),
+            itemCount: filtered.length,
+            itemBuilder: (context, index) {
+              final course = filtered[index];
+              final moduleCount = course.playableModules.length;
+
+              return Card(
+                color: const Color(0xFF12091E),
+                margin: const EdgeInsets.only(bottom: 14),
+                clipBehavior: Clip.antiAlias,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(16),
+                  side: const BorderSide(color: Color(0x339333EA)),
+                ),
+                child: InkWell(
+                  onTap: () {
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => DeblevateStudioPlayerScreen(
+                          course: course,
+                          user: user,
+                          profile: profile,
+                        ),
+                      ),
+                    );
+                  },
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Stack(
+                        children: [
+                          AspectRatio(
+                            aspectRatio: 16 / 9,
+                            child: Image.network(
+                              'https://img.youtube.com/vi/${course.thumbnailId}/hqdefault.jpg',
+                              fit: BoxFit.cover,
+                              errorBuilder: (_, __, ___) => Container(
+                                color: Colors.black,
+                                child: const Center(
+                                  child: Icon(Icons.play_circle_fill_rounded,
+                                      size: 48, color: Color(0xFF00C988)),
+                                ),
+                              ),
+                            ),
+                          ),
+                          Positioned(
+                            top: 10,
+                            right: 10,
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 10, vertical: 4),
+                              decoration: BoxDecoration(
+                                color: Colors.black87,
+                                borderRadius: BorderRadius.circular(8),
+                                border:
+                                    Border.all(color: const Color(0xFF06B6D4)),
+                              ),
+                              child: Text(
+                                '👥 $totalMembers Members',
+                                style: const TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.bold),
+                              ),
+                            ),
+                          ),
+                          Positioned(
+                            bottom: 10,
+                            left: 10,
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 10, vertical: 4),
+                              decoration: BoxDecoration(
+                                color: activeCat.color,
+                                borderRadius: BorderRadius.circular(6),
+                              ),
+                              child: Text(
+                                activeCat.label.toUpperCase(),
+                                style: TextStyle(
+                                  color: (activeCat.key == 'chemistry' ||
+                                          activeCat.key == 'biology')
+                                      ? Colors.black
+                                      : Colors.white,
+                                  fontWeight: FontWeight.w900,
+                                  fontSize: 10,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      Padding(
+                        padding: const EdgeInsets.all(14),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(course.title,
+                                      style: const TextStyle(
+                                          fontSize: 15,
+                                          fontWeight: FontWeight.bold)),
+                                  const SizedBox(height: 4),
+                                  Text('$moduleCount Classes & Materials',
+                                      style: const TextStyle(
+                                          color: Color(0xFF00C988),
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.w600)),
+                                ],
+                              ),
+                            ),
+                            const Icon(Icons.play_circle_fill_rounded,
+                                color: Color(0xFF00C988), size: 34),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            },
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class NotesTab extends StatefulWidget {
+  const NotesTab({super.key});
+
+  @override
+  State<NotesTab> createState() => _NotesTabState();
+}
+
+class _NotesTabState extends State<NotesTab> {
+  String _selectedSubject = 'all';
+  String _searchQuery = '';
+
+  @override
+  Widget build(BuildContext context) {
+    final List<StringMap> pdfList = [];
+    for (final course in allCourses) {
+      if (_selectedSubject != 'all' && course.subject != _selectedSubject) {
+        continue;
+      }
+      for (final mod in course.playableModules) {
+        if (mod.sheetUrl.trim().isEmpty) continue;
+        if (_searchQuery.isNotEmpty &&
+            !mod.title.toLowerCase().contains(_searchQuery) &&
+            !course.title.toLowerCase().contains(_searchQuery)) {
+          continue;
+        }
+        pdfList.add({
+          'title': mod.title,
+          'course': course.title,
+          'url': mod.sheetUrl,
+        });
+      }
+    }
+
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(14, 12, 14, 6),
+          child: TextField(
+            style: const TextStyle(fontSize: 13),
+            decoration: InputDecoration(
+              hintText: 'Search chapter or lecture sheet...',
+              prefixIcon: const Icon(Icons.search_rounded, size: 20),
+              isDense: true,
+              filled: true,
+              fillColor: const Color(0xFF12091E),
+              border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(12),
+                  borderSide: BorderSide.none),
+            ),
+            onChanged: (val) =>
+                setState(() => _searchQuery = val.trim().toLowerCase()),
+          ),
+        ),
+        SizedBox(
+          height: 46,
+          child: ListView(
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+            children: [
+              Padding(
+                padding: const EdgeInsets.only(right: 8),
+                child: ChoiceChip(
+                  label: const Text('All'),
+                  selected: _selectedSubject == 'all',
+                  selectedColor: const Color(0xFF00C988),
+                  labelStyle: TextStyle(
+                    color: _selectedSubject == 'all'
+                        ? Colors.black
+                        : Colors.white70,
+                    fontWeight: FontWeight.bold,
+                    fontSize: 12,
+                  ),
+                  onSelected: (_) => setState(() => _selectedSubject = 'all'),
+                ),
+              ),
+              ...subjectCategories.map((cat) {
+                final selected = _selectedSubject == cat.key;
+                return Padding(
+                  padding: const EdgeInsets.only(right: 8),
+                  child: ChoiceChip(
+                    label: Text(cat.label),
+                    selected: selected,
+                    selectedColor: cat.color,
+                    labelStyle: TextStyle(
+                      color: selected ? Colors.black : Colors.white70,
+                      fontWeight: FontWeight.bold,
+                      fontSize: 12,
+                    ),
+                    onSelected: (_) =>
+                        setState(() => _selectedSubject = cat.key),
+                  ),
+                );
+              }),
+            ],
+          ),
+        ),
+        Expanded(
+          child: ListView.builder(
+            padding: const EdgeInsets.all(14),
+            itemCount: pdfList.length,
+            itemBuilder: (context, index) {
+              final item = pdfList[index];
+              final url = item['url']!;
+              final isFolder = url.contains('/folders/');
+
+              return Card(
+                color: const Color(0xFF12091E),
+                margin: const EdgeInsets.only(bottom: 10),
+                shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(14)),
+                child: ListTile(
+                  leading: CircleAvatar(
+                    backgroundColor: isFolder
+                        ? const Color(0x33FBBF24)
+                        : const Color(0x33EF4444),
+                    child: Icon(
+                      isFolder
+                          ? Icons.folder_rounded
+                          : Icons.picture_as_pdf_rounded,
+                      color: isFolder
+                          ? const Color(0xFFFBBF24)
+                          : Colors.redAccent,
+                    ),
+                  ),
+                  title: Text(item['title']!,
+                      style: const TextStyle(
+                          fontWeight: FontWeight.bold, fontSize: 13)),
+                  subtitle: Text(item['course']!,
+                      style:
+                          const TextStyle(color: Colors.white54, fontSize: 11)),
+                  trailing: ElevatedButton.icon(
+                    onPressed: () =>
+                        downloadPdfDirectly(context, item['title']!, url),
+                    icon: Icon(
+                        isFolder
+                            ? Icons.open_in_new_rounded
+                            : Icons.download_rounded,
+                        size: 16),
+                    label: Text(isFolder ? 'Folder' : 'PDF',
+                        style: const TextStyle(
+                            fontWeight: FontWeight.bold, fontSize: 12)),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: const Color(0xFF00C988),
+                      foregroundColor: Colors.black,
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 12, vertical: 8),
+                      shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(10)),
+                    ),
+                  ),
+                ),
+              );
+            },
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class ProfileTab extends StatelessWidget {
+  final User user;
+  final DynamicMap profile;
+
+  const ProfileTab({super.key, required this.user, required this.profile});
+
+  @override
+  Widget build(BuildContext context) {
+    final name = (profile['name'] ?? user.displayName ?? 'Student').toString();
+    final batch = (profile['batch'] ?? 'HSC 2026').toString();
+    final classLevel = (profile['classLevel'] ?? '').toString();
+    final phone = (profile['phonePersonal'] ?? '').toString();
+    final inst = (profile['institution'] ?? '').toString();
+    final isAdmin = isSystemAdminEmail(user.email);
+
+    return ListView(
+      padding: const EdgeInsets.all(16),
+      children: [
+        Container(
+          padding: const EdgeInsets.all(20),
+          decoration: BoxDecoration(
+            color: const Color(0xFF12091E),
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(color: const Color(0x559333EA)),
+          ),
+          child: Column(
+            children: [
+              CircleAvatar(
+                radius: 36,
+                backgroundColor: const Color(0xFF1E1035),
+                backgroundImage:
+                    user.photoURL != null ? NetworkImage(user.photoURL!) : null,
+                child: user.photoURL == null
+                    ? const Icon(Icons.person_rounded,
+                        size: 36, color: Color(0xFF00C988))
+                    : null,
+              ),
+              const SizedBox(height: 12),
+              Text(name,
+                  style: const TextStyle(
+                      fontSize: 18, fontWeight: FontWeight.bold)),
+              const SizedBox(height: 4),
+              Text(user.email ?? '',
+                  style: const TextStyle(color: Colors.white60, fontSize: 12)),
+              const SizedBox(height: 10),
+              Wrap(
+                spacing: 8,
+                children: [
+                  Chip(
+                    label: Text(batch,
+                        style: const TextStyle(
+                            fontSize: 11, fontWeight: FontWeight.bold)),
+                    backgroundColor: const Color(0x3300C988),
+                  ),
+                  if (classLevel.isNotEmpty)
+                    Chip(
+                      label: Text(classLevel,
+                          style: const TextStyle(
+                              fontSize: 11, fontWeight: FontWeight.bold)),
+                      backgroundColor: const Color(0x33C084FC),
+                    ),
+                ],
+              ),
+              if (inst.isNotEmpty) ...[
+                const SizedBox(height: 6),
+                Text(inst,
+                    textAlign: TextAlign.center,
+                    style:
+                        const TextStyle(color: Colors.white70, fontSize: 13)),
+              ],
+              if (phone.isNotEmpty) ...[
+                const SizedBox(height: 4),
+                Text('📞 $phone',
+                    style: const TextStyle(
+                        color: Color(0xFF00C988), fontSize: 13)),
+              ],
+              const SizedBox(height: 16),
+              Row(
+                children: [
+                  Expanded(
+                    child: ElevatedButton.icon(
+                      onPressed: () {
+                        Navigator.push(
+                          context,
+                          MaterialPageRoute(
+                            builder: (_) => ProfileEditorScreen(
+                                user: user, existingProfile: profile),
+                          ),
+                        );
+                      },
+                      icon: const Icon(Icons.edit_rounded, size: 18),
+                      label: const Text('Edit Profile',
+                          style: TextStyle(fontWeight: FontWeight.bold)),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: const Color(0xFFC084FC),
+                        foregroundColor: Colors.black,
+                      ),
+                    ),
+                  ),
+                  if (isAdmin) ...[
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: ElevatedButton.icon(
+                        onPressed: () {
+                          Navigator.push(
+                            context,
+                            MaterialPageRoute(
+                                builder: (_) => const AdminProfilesLogScreen()),
+                          );
+                        },
+                        icon: const Icon(Icons.admin_panel_settings_rounded,
+                            size: 18),
+                        label: const Text('Admin Log',
+                            style: TextStyle(fontWeight: FontWeight.bold)),
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: const Color(0xFFFBBF24),
+                          foregroundColor: Colors.black,
+                        ),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 16),
+        const ListTile(
+          tileColor: Color(0xFF12091E),
+          shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.all(Radius.circular(14))),
+          leading: Icon(Icons.security_rounded, color: Color(0xFF00C988)),
+          title: Text('Screen Protection Active',
+              style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
+          subtitle: Text(
+              'Screenshots & screen recording are blocked inside Deblevate.',
+              style: TextStyle(color: Colors.white60, fontSize: 12)),
+        ),
+        const SizedBox(height: 12),
+        ListTile(
+          tileColor: const Color(0xFF12091E),
+          shape: const RoundedRectangleBorder(
+              borderRadius: BorderRadius.all(Radius.circular(14))),
+          leading:
+              const Icon(Icons.system_update_rounded, color: Color(0xFF00C988)),
+          title: const Text('Check for App Update',
+              style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
+          subtitle: const Text(
+              'Download and install the latest Deblevate version.',
+              style: TextStyle(color: Colors.white60, fontSize: 12)),
+          onTap: () => AppUpdater.checkForUpdate(context, silent: false),
+        ),
+        if (isAdmin) ...[
+          const SizedBox(height: 12),
+          ListTile(
+            tileColor: const Color(0xFF12091E),
+            shape: const RoundedRectangleBorder(
+                borderRadius: BorderRadius.all(Radius.circular(14))),
+            leading:
+                const Icon(Icons.publish_rounded, color: Color(0xFFFBBF24)),
+            title: const Text('Publish Update Link (Admin)',
+                style: TextStyle(
+                    fontWeight: FontWeight.bold,
+                    fontSize: 14,
+                    color: Color(0xFFFBBF24))),
+            subtitle: const Text(
+                'Push an update notification & APK link to all students.',
+                style: TextStyle(color: Colors.white60, fontSize: 12)),
+            onTap: () => AppUpdater.showAdminPublishDialog(context),
           ),
         ],
+      ],
+    );
+  }
+}
+
+class AdminProfilesLogScreen extends StatelessWidget {
+  const AdminProfilesLogScreen({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final db = FirebaseDatabase.instanceFor(
+      app: Firebase.app(),
+      databaseURL: rtdbUrl,
+    );
+
+    return Scaffold(
+      appBar: AppBar(
+        backgroundColor: const Color(0xFF05020A),
+        title: const Text('SYSTEM PROFILES LOG',
+            style: TextStyle(color: Color(0xFFFBBF24), fontSize: 16)),
+      ),
+      body: StreamBuilder<DatabaseEvent>(
+        stream: db.ref('users_metadata').onValue,
+        builder: (context, snap) {
+          if (snap.connectionState == ConnectionState.waiting) {
+            return const Center(
+                child: CircularProgressIndicator(color: Color(0xFF00C988)));
+          }
+          final raw = snap.data?.snapshot.value;
+          final List<DynamicMap> profiles = [];
+          if (raw is Map) {
+            raw.forEach((_, val) {
+              if (val is Map && val['profile'] is Map) {
+                profiles.add(Map<String, dynamic>.from(val['profile']));
+              }
+            });
+          }
+
+          if (profiles.isEmpty) {
+            return const Center(child: Text('No student profiles found.'));
+          }
+
+          return ListView.builder(
+            padding: const EdgeInsets.all(14),
+            itemCount: profiles.length,
+            itemBuilder: (context, index) {
+              final p = profiles[index];
+              return Card(
+                color: const Color(0xFF12091E),
+                margin: const EdgeInsets.only(bottom: 10),
+                child: ListTile(
+                  title: Text(
+                    '${p['name'] ?? 'N/A'} (${p['batch'] ?? ''})',
+                    style: const TextStyle(
+                        fontWeight: FontWeight.bold,
+                        color: Color(0xFFC084FC)),
+                  ),
+                  subtitle: Text(
+                    '${p['classLevel'] ?? ''} • ${p['institution'] ?? ''}\n📞 ${p['phonePersonal'] ?? ''} • ${p['email'] ?? ''}',
+                    style: const TextStyle(fontSize: 12, color: Colors.white70),
+                  ),
+                ),
+              );
+            },
+          );
+        },
       ),
     );
   }
 }
-// === END OF UPDATER.DART ===
+// === END OF TABS.DART ===
