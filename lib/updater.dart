@@ -6,12 +6,14 @@ import 'package:firebase_database/firebase_database.dart';
 import 'package:http/http.dart' as http;
 import 'main.dart';
 
+typedef DynamicMap = Map<String, dynamic>;
+
 const String _githubRepo = String.fromEnvironment('GITHUB_REPO');
 
 class AppUpdater {
   static bool _checkedOnLaunch = false;
 
-  static Future> getInstalledVersion() async {
+  static Future<DynamicMap> getInstalledVersion() async {
     try {
       final res = await nativeChannel.invokeMethod('getAppVersion');
       if (res is Map) {
@@ -39,7 +41,6 @@ class AppUpdater {
     String downloadUrl = '';
     String releaseNotes = 'New classes, PDF sheets, and performance updates.';
 
-    // ১. প্রথমে Firebase app_update নোড চেক করা
     try {
       final db = FirebaseDatabase.instanceFor(
         app: Firebase.app(),
@@ -61,7 +62,6 @@ class AppUpdater {
       }
     } catch (_) {}
 
-    // ২. GitHub Releases চেক করা (Public Repo হলে অটোমেটিক পাবে)
     if (_githubRepo.isNotEmpty) {
       try {
         final res = await http.get(
@@ -69,7 +69,7 @@ class AppUpdater {
           headers: {'Accept': 'application/vnd.github+json'},
         );
         if (res.statusCode == 200) {
-          final data = jsonDecode(res.body) as Map<String, dynamic>;
+          final data = jsonDecode(res.body) as DynamicMap;
           final tag = (data['tag_name'] ?? '').toString();
           final numMatch = RegExp(r'(\d+)$').firstMatch(tag);
           final ghCode =
@@ -231,141 +231,4 @@ class AppUpdater {
       final cachePath = await nativeChannel.invokeMethod('getCacheDir') as String;
       final apkFile = File('$cachePath/deblevate_update.apk');
       if (await apkFile.exists()) {
-        await apkFile.delete();
-      }
-
-      final request = http.Request('GET', Uri.parse(url));
-      final response = await client.send(request);
-      if (response.statusCode != 200) {
-        throw Exception('HTTP ${response.statusCode}');
-      }
-
-      final totalBytes = response.contentLength ?? 0;
-      int receivedBytes = 0;
-      final sink = apkFile.openWrite();
-
-      await for (final chunk in response.stream) {
-        sink.add(chunk);
-        receivedBytes += chunk.length;
-        if (totalBytes > 0 && dialogSetState != null) {
-          dialogSetState!(() {
-            progress = receivedBytes / totalBytes;
-          });
-        }
-      }
-      await sink.close();
-
-      if (context.mounted) {
-        Navigator.of(context, rootNavigator: true).pop();
-      }
-
-      final status = await nativeChannel.invokeMethod('installApk', {
-        'filePath': apkFile.path,
-      });
-
-      if (status == 'PERMISSION_REQUIRED' && context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            backgroundColor: Color(0xFF12091E),
-            content: Text(
-              'Allow "Install unknown apps" for Deblevate, then tap Update again.',
-              style: TextStyle(color: Color(0xFFFBBF24)),
-            ),
-          ),
-        );
-      }
-    } catch (e) {
-      if (context.mounted) {
-        Navigator.of(context, rootNavigator: true).pop();
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            backgroundColor: Colors.red.shade900,
-            content: Text('Update download failed: $e'),
-          ),
-        );
-      }
-    } finally {
-      client.close();
-    }
-  }
-
-  static Future<void> showAdminPublishDialog(BuildContext context) async {
-    final current = await getInstalledVersion();
-    final nextCode = (current['versionCode'] as int) + 1;
-    final verCtrl = TextEditingController(text: '1.0.$nextCode');
-    final codeCtrl = TextEditingController(text: '$nextCode');
-    final urlCtrl = TextEditingController();
-    final notesCtrl = TextEditingController(
-      text: 'New classes & PDF materials added!',
-    );
-
-    if (!context.mounted) return;
-    showDialog(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: const Color(0xFF12091E),
-        title: const Text(
-          'Publish App Update',
-          style: TextStyle(color: Color(0xFFFBBF24), fontSize: 17),
-        ),
-        content: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              TextField(
-                controller: verCtrl,
-                decoration: const InputDecoration(labelText: 'Version Name'),
-              ),
-              TextField(
-                controller: codeCtrl,
-                keyboardType: TextInputType.number,
-                decoration: const InputDecoration(
-                    labelText: 'Build Number (must be > current)'),
-              ),
-              TextField(
-                controller: urlCtrl,
-                decoration: const InputDecoration(
-                    labelText: 'Direct APK Download Link'),
-              ),
-              TextField(
-                controller: notesCtrl,
-                decoration: const InputDecoration(labelText: 'What is new?'),
-              ),
-            ],
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Cancel'),
-          ),
-          ElevatedButton(
-            style: ElevatedButton.styleFrom(
-              backgroundColor: const Color(0xFFFBBF24),
-              foregroundColor: Colors.black,
-            ),
-            onPressed: () async {
-              final link = urlCtrl.text.trim();
-              final code = int.tryParse(codeCtrl.text.trim()) ?? nextCode;
-              if (link.isEmpty) return;
-
-              final db = FirebaseDatabase.instanceFor(
-                app: Firebase.app(),
-                databaseURL: rtdbUrl,
-              );
-              await db.ref('app_update').set({
-                'versionName': verCtrl.text.trim(),
-                'versionCode': code,
-                'apkUrl': link,
-                'notes': notesCtrl.text.trim(),
-              });
-              if (ctx.mounted) Navigator.pop(ctx);
-            },
-            child: const Text('Publish',
-                style: TextStyle(fontWeight: FontWeight.bold)),
-          ),
-        ],
-      ),
-    );
-  }
-}
+        await apkFile.delete
