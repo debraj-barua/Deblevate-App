@@ -21,27 +21,25 @@ class DeblevateVideoPlayerScreen extends StatefulWidget {
 class _DeblevateVideoPlayerScreenState
     extends State<DeblevateVideoPlayerScreen> {
   late final YoutubePlayerController _controller;
-  StreamSubscription<YoutubePlayerValue>? _playerSub;
   Timer? _progressTimer;
 
-  bool _isPlaying = true;
-  bool _isPaused = false;
+  bool _isPlaying = false;
+  bool _userPaused = false;
   bool _isReady = false;
   double _playbackSpeed = 1.0;
   bool _isFullScreen = false;
   double _currentSeconds = 0;
   double _totalSeconds = 0;
+  double _lastPolledSeconds = -1;
 
   @override
   void initState() {
     super.initState();
     _playbackSpeed = 1.0;
 
-    _controller = YoutubePlayerController.fromVideoId(
-      videoId: widget.videoId.trim(),
-      autoPlay: true,
+    _controller = YoutubePlayerController(
       params: const YoutubePlayerParams(
-        origin: 'https://www.youtube.com',
+        origin: 'https://www.youtube-nocookie.com',
         showControls: false,
         showFullscreenButton: false,
         strictRelatedVideos: true,
@@ -50,27 +48,7 @@ class _DeblevateVideoPlayerScreenState
       ),
     );
 
-    _playerSub = _controller.stream.listen((value) {
-      if (!mounted) return;
-      final state = value.playerState;
-      if (state == PlayerState.playing) {
-        setState(() {
-          _isReady = true;
-          _isPlaying = true;
-          _isPaused = false;
-        });
-      } else if (state == PlayerState.paused || state == PlayerState.ended) {
-        setState(() {
-          _isReady = true;
-          _isPlaying = false;
-          _isPaused = true;
-        });
-      } else if (state == PlayerState.buffering || state == PlayerState.cued) {
-        if (!_isReady) {
-          setState(() => _isReady = true);
-        }
-      }
-    });
+    _controller.loadVideoById(videoId: widget.videoId.trim());
 
     _progressTimer =
         Timer.periodic(const Duration(milliseconds: 500), (_) async {
@@ -79,10 +57,17 @@ class _DeblevateVideoPlayerScreenState
         final pos = await _controller.currentTime;
         final dur = await _controller.duration;
         if (!mounted) return;
+
+        final advancing = pos > _lastPolledSeconds + 0.05;
+        _lastPolledSeconds = pos;
+
         setState(() {
           if (dur > 0) _isReady = true;
           _currentSeconds = pos;
           _totalSeconds = dur;
+          if (!_userPaused && advancing) {
+            _isPlaying = true;
+          }
         });
       } catch (_) {}
     });
@@ -93,8 +78,12 @@ class _DeblevateVideoPlayerScreenState
     if (target < 0) target = 0;
     if (_totalSeconds > 0 && target > _totalSeconds) target = _totalSeconds;
 
+    _lastPolledSeconds = target;
     setState(() => _currentSeconds = target);
     await _controller.seekTo(seconds: target, allowSeekAhead: true);
+    if (_userPaused) {
+      await _controller.pauseVideo();
+    }
   }
 
   Future<void> _changeSpeed(double speed) async {
@@ -105,14 +94,14 @@ class _DeblevateVideoPlayerScreenState
   Future<void> _togglePlayPause() async {
     if (_isPlaying) {
       setState(() {
+        _userPaused = true;
         _isPlaying = false;
-        _isPaused = true;
       });
       await _controller.pauseVideo();
     } else {
       setState(() {
+        _userPaused = false;
         _isPlaying = true;
-        _isPaused = false;
       });
       await _controller.playVideo();
     }
@@ -145,7 +134,6 @@ class _DeblevateVideoPlayerScreenState
   @override
   void dispose() {
     _progressTimer?.cancel();
-    _playerSub?.cancel();
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);
     _controller.close();
@@ -154,7 +142,7 @@ class _DeblevateVideoPlayerScreenState
 
   @override
   Widget build(BuildContext context) {
-    final showPauseCover = _isReady && _isPaused;
+    final showPauseCover = _isReady && _userPaused;
 
     return Scaffold(
       backgroundColor: const Color(0xFF05020A),
@@ -164,83 +152,79 @@ class _DeblevateVideoPlayerScreenState
               backgroundColor: const Color(0xFF05020A),
               title: Text(widget.title, style: const TextStyle(fontSize: 16)),
             ),
-      body: _isFullScreen
-          ? Column(
-              children: [
-                Expanded(
-                  child: _buildVideoBox(showPauseCover),
-                ),
-                _buildControlDeck(compact: true),
-              ],
-            )
-          : Column(
-              children: [
-                AspectRatio(
-                  aspectRatio: 16 / 9,
-                  child: _buildVideoBox(showPauseCover),
-                ),
-                _buildControlDeck(compact: false),
-                Padding(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      const Text(
-                        'Quality: Auto HD (up to 1080p)',
-                        style: TextStyle(
-                            color: Color(0xFF38BDF8),
-                            fontWeight: FontWeight.bold),
-                      ),
-                      Text(
-                        'Speed: ${_playbackSpeed}x',
-                        style: const TextStyle(color: Colors.white70),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
+      body: Column(
+        children: [
+          Flexible(
+            fit: _isFullScreen ? FlexFit.tight : FlexFit.loose,
+            child: Container(
+              width: double.infinity,
+              color: Colors.black,
+              alignment: Alignment.center,
+              child: AspectRatio(
+                aspectRatio: 16 / 9,
+                child: _buildVideoBox(showPauseCover),
+              ),
             ),
+          ),
+          _buildControlDeck(compact: _isFullScreen),
+          if (!_isFullScreen)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  const Text(
+                    'Quality: Auto HD (up to 1080p)',
+                    style: TextStyle(
+                        color: Color(0xFF38BDF8),
+                        fontWeight: FontWeight.bold),
+                  ),
+                  Text(
+                    'Speed: ${_playbackSpeed}x',
+                    style: const TextStyle(color: Colors.white70),
+                  ),
+                ],
+              ),
+            ),
+        ],
+      ),
     );
   }
 
   Widget _buildVideoBox(bool showPauseCover) {
     return GestureDetector(
       onTap: _togglePlayPause,
-      child: Container(
-        color: Colors.black,
-        child: Stack(
-          alignment: Alignment.center,
-          children: [
-            AbsorbPointer(
-              child: YoutubePlayer(
-                controller: _controller,
-                aspectRatio: 16 / 9,
-              ),
+      child: Stack(
+        alignment: Alignment.center,
+        children: [
+          AbsorbPointer(
+            child: YoutubePlayer(
+              controller: _controller,
+              aspectRatio: 16 / 9,
             ),
-            if (showPauseCover)
-              Positioned.fill(
-                child: Container(
-                  color: Colors.black87,
-                  child: const Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      Icon(Icons.play_circle_fill_rounded,
-                          color: Color(0xFF38BDF8), size: 54),
-                      SizedBox(height: 8),
-                      Text(
-                        'Lecture Paused (Tap to Resume)',
-                        style: TextStyle(
-                            color: Colors.white,
-                            fontWeight: FontWeight.bold,
-                            fontSize: 14),
-                      ),
-                    ],
-                  ),
+          ),
+          if (showPauseCover)
+            Positioned.fill(
+              child: Container(
+                color: Colors.black87,
+                child: const Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Icon(Icons.play_circle_fill_rounded,
+                        color: Color(0xFF38BDF8), size: 54),
+                    SizedBox(height: 8),
+                    Text(
+                      'Lecture Paused (Tap to Resume)',
+                      style: TextStyle(
+                          color: Colors.white,
+                          fontWeight: FontWeight.bold,
+                          fontSize: 14),
+                    ),
+                  ],
                 ),
               ),
-          ],
-        ),
+            ),
+        ],
       ),
     );
   }
@@ -283,8 +267,14 @@ class _DeblevateVideoPlayerScreenState
                     activeColor: const Color(0xFF38BDF8),
                     inactiveColor: Colors.white24,
                     onChanged: (val) => setState(() => _currentSeconds = val),
-                    onChangeEnd: (val) =>
-                        _controller.seekTo(seconds: val, allowSeekAhead: true),
+                    onChangeEnd: (val) async {
+                      _lastPolledSeconds = val;
+                      await _controller.seekTo(
+                          seconds: val, allowSeekAhead: true);
+                      if (_userPaused) {
+                        await _controller.pauseVideo();
+                      }
+                    },
                   ),
                 ),
               ),
@@ -361,24 +351,3 @@ class _DeblevateVideoPlayerScreenState
       color: filled ? const Color(0xFF38BDF8) : const Color(0xFF1E1B2E),
       shape: const CircleBorder(),
       child: InkWell(
-        onTap: onTap,
-        customBorder: const CircleBorder(),
-        child: Container(
-          width: size,
-          height: size,
-          decoration: BoxDecoration(
-            shape: BoxShape.circle,
-            border: Border.all(
-              color: filled ? const Color(0xFF38BDF8) : Colors.white24,
-            ),
-          ),
-          child: Icon(
-            icon,
-            color: filled ? Colors.black : Colors.white,
-            size: size * 0.56,
-          ),
-        ),
-      ),
-    );
-  }
-}
