@@ -13,7 +13,7 @@ dependencies:
   firebase_core: any
   firebase_auth: any
   firebase_database: any
-  google_sign_in: any
+  google_sign_in: ^6.2.1
   http: any
   youtube_player_iframe: any
   webview_flutter: any
