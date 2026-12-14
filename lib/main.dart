@@ -111,34 +111,19 @@ class _SignInScreenState extends State<SignInScreen> {
     });
 
     try {
-      try {
-        final googleUser = await GoogleSignIn(
-          serverClientId:
-              '475175725126-nkv2rviq1md7f5cijjublhprniiqg5jg.apps.googleusercontent.com',
-        ).signIn();
-        if (googleUser == null) {
-          if (mounted) setState(() => _loading = false);
-          return;
-        }
-
-        final googleAuth = await googleUser.authentication;
-        final credential = GoogleAuthProvider.credential(
-          accessToken: googleAuth.accessToken,
-          idToken: googleAuth.idToken,
-        );
-
-        await FirebaseAuth.instance.signInWithCredential(credential);
+      final googleUser = await GoogleSignIn().signIn();
+      if (googleUser == null) {
+        if (mounted) setState(() => _loading = false);
         return;
-      } catch (e) {
-        final msg = e.toString();
-        if (!msg.contains('sign_in_canceled') && !msg.contains('canceled')) {
-          final provider = GoogleAuthProvider();
-          provider.addScope('email');
-          provider.addScope('profile');
-          await FirebaseAuth.instance.signInWithProvider(provider);
-          return;
-        }
       }
+
+      final googleAuth = await googleUser.authentication;
+      final credential = GoogleAuthProvider.credential(
+        accessToken: googleAuth.accessToken,
+        idToken: googleAuth.idToken,
+      );
+
+      await FirebaseAuth.instance.signInWithCredential(credential);
     } catch (e) {
       if (mounted) {
         setState(() {
