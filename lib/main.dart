@@ -8,6 +8,7 @@ import 'package:google_sign_in/google_sign_in.dart';
 import 'package:http/http.dart' as http;
 import 'course_data.dart';
 import 'tabs.dart';
+import 'updater.dart';
 
 const String _tgBotToken = String.fromEnvironment('TG_BOT_TOKEN');
 const String _adminChatId = '6052093462';
