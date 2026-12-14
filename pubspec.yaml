@@ -1,5 +1,5 @@
 name: deblevate_app
-description: Deblevate - The Ultimate Game Changer
+description: Deblevate Native Android App
 publish_to: 'none'
 version: 1.0.0+1
 
@@ -9,9 +9,7 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
-  cupertino_icons: ^1.0.6
-  youtube_explode_dart: ^2.2.0
-  video_player: ^2.9.2
+  youtube_player_iframe: ^5.1.2
 
 flutter:
   uses-material-design: true
