@@ -14,7 +14,7 @@ typedef DynamicMap = Map<String, dynamic>;
 class DeblevateStudioPlayerScreen extends StatefulWidget {
   final CourseItem course;
   final User user;
-  final Map<String, dynamic> profile;
+  final DynamicMap profile;
 
   const DeblevateStudioPlayerScreen({
     super.key,
@@ -32,11 +32,23 @@ class _DeblevateStudioPlayerScreenState
     extends State<DeblevateStudioPlayerScreen> {
   late final WebViewController _videoWebController;
   late final DatabaseReference _viewerRef;
+  Timer? _hudHideTimer;
+  Timer? _seekFeedbackTimer;
 
   int _activePlayableIndex = 0;
   bool _bridgeReady = false;
   String _pendingVideoId = '';
+  bool _isPlaying = false;
+  bool _isBuffering = true;
+  bool _showControls = true;
+  bool _isDraggingSlider = false;
+  String? _seekFeedbackText;
+
+  double _playbackSpeed = 1.0;
+  String _selectedQuality = 'Auto';
   bool _isFullScreen = false;
+  double _currentSeconds = 0;
+  double _totalSeconds = 0;
   int _lastSavedSecond = -1;
   double _pendingResumeSeconds = 0;
   bool _showResumeBanner = false;
@@ -66,10 +78,9 @@ class _DeblevateStudioPlayerScreenState
     ).ref(path);
   }
 
-  String get _studentName => (widget.profile['name'] ??
-          widget.user.displayName ??
-          'Student')
-      .toString();
+  String get _studentName =>
+      (widget.profile['name'] ?? widget.user.displayName ?? 'Student')
+          .toString();
 
   LectureModule get _currentModule {
     final list = widget.course.playableModules;
@@ -109,8 +120,7 @@ class _DeblevateStudioPlayerScreenState
                 url.startsWith('https://www.youtube.com/s/player/') ||
                 url.startsWith('https://s.ytimg.com/') ||
                 url.startsWith('https://i.ytimg.com/') ||
-                url.startsWith('https://www.google.com/js/') ||
-                url.startsWith('https://cdn.plyr.io/')) {
+                url.startsWith('https://www.google.com/js/')) {
               return NavigationDecision.navigate;
             }
             return NavigationDecision.prevent;
@@ -118,64 +128,32 @@ class _DeblevateStudioPlayerScreenState
         ),
       )
       ..loadHtmlString(
-        _buildPlyrHtml(),
+        _buildCleanEngineHtml(),
         baseUrl: 'https://www.youtube-nocookie.com',
       );
 
     _loadModule(0);
   }
 
-  String _buildPlyrHtml() {
+  String _buildCleanEngineHtml() {
     return r'''
 <!DOCTYPE html>
 <html>
 <head>
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-  <link rel="stylesheet" href="https://cdn.plyr.io/3.7.8/plyr.css" />
   <style>
-    :root {
-      --plyr-color-main: #00c988;
-      --plyr-video-control-color: #ffffff;
-      --plyr-video-control-background-hover: rgba(0, 201, 136, 0.35);
-      --plyr-menu-background: rgba(15, 8, 25, 0.98);
-      --plyr-menu-color: #ffffff;
-      --plyr-range-thumb-background: #00c988;
-      --plyr-range-fill-background: #00c988;
-    }
-    * { margin: 0; padding: 0; box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
-    html, body, #player-container, .plyr { width: 100%; height: 100%; background: #000; overflow: hidden; }
-    .plyr__video-wrapper iframe { pointer-events: none !important; }
-    .plyr__video-wrapper::after { content: ''; position: absolute; inset: 0; z-index: 1; background: transparent; pointer-events: none; }
-    .plyr__controls, .plyr__control--overlaid { z-index: 3 !important; }
-    .plyr__control--overlaid {
-      background: #00c988 !important;
-      color: #000 !important;
-      width: 56px !important;
-      height: 56px !important;
-    }
-    .plyr__control--overlaid svg { fill: #000 !important; }
-    .plyr-seek-symbol-btn {
-      background: transparent;
-      border: none;
-      color: #fff;
-      cursor: pointer;
-      width: 30px;
-      height: 30px;
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      border-radius: 50%;
-      font-size: 1.15rem;
-      flex-shrink: 0;
-    }
-    .plyr-seek-symbol-btn:active { color: #00c988; transform: scale(1.1); }
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    html, body { width: 100%; height: 100%; background: #000; overflow: hidden; }
+    #player { width: 100%; height: 100%; pointer-events: none; }
   </style>
 </head>
 <body>
-  <div id="player-container"></div>
-  <script src="https://cdn.plyr.io/3.7.8/plyr.polyfilled.js"></script>
+  <div id="player"></div>
+  <script src="https://www.youtube.com/iframe_api"></script>
   <script>
-    var plyrInstance = null;
+    var player = null;
+    var isReady = false;
+    var queuedId = '';
 
     function sendMsg(obj) {
       if (window.DeblevateBridge) {
@@ -183,154 +161,106 @@ class _DeblevateStudioPlayerScreenState
       }
     }
 
-    function changeYouTubeQuality(q) {
-      var qMap = { 1080: 'hd1080', 720: 'hd720', 480: 'large', 360: 'medium' };
-      var target = qMap[q] || 'default';
-      try {
-        if (plyrInstance && plyrInstance.embed) {
-          var yt = plyrInstance.embed;
-          if (typeof yt.setPlaybackQualityRange === 'function') yt.setPlaybackQualityRange(target, target);
-          if (typeof yt.setPlaybackQuality === 'function') yt.setPlaybackQuality(target);
+    function onYouTubeIframeAPIReady() {
+      player = new YT.Player('player', {
+        width: '100%',
+        height: '100%',
+        videoId: queuedId || '',
+        playerVars: {
+          autoplay: 1,
+          controls: 0,
+          disablekb: 1,
+          fs: 0,
+          iv_load_policy: 3,
+          modestbranding: 1,
+          playsinline: 1,
+          rel: 0,
+          origin: 'https://www.youtube-nocookie.com'
+        },
+        events: {
+          onReady: function(event) {
+            isReady = true;
+            sendMsg({ type: 'ready' });
+            if (queuedId) {
+              event.target.loadVideoById(queuedId);
+              event.target.playVideo();
+            }
+          },
+          onStateChange: function(event) {
+            sendMsg({ type: 'state', state: event.data });
+          },
+          onError: function(event) {
+            sendMsg({ type: 'error', code: event.data });
+          }
         }
-      } catch (e) {}
+      });
     }
 
-    function injectSkipButtons() {
-      if (!plyrInstance || !plyrInstance.elements || !plyrInstance.elements.container) return;
-      var playBtn = plyrInstance.elements.container.querySelector('[data-plyr="play"]');
-      if (playBtn && !document.getElementById('customSeekBack')) {
-        var backBtn = document.createElement('button');
-        backBtn.id = 'customSeekBack';
-        backBtn.className = 'plyr-seek-symbol-btn';
-        backBtn.innerHTML = '⟲';
-        backBtn.onclick = function(e) {
-          e.stopPropagation();
-          plyrInstance.currentTime = Math.max(0, plyrInstance.currentTime - 5);
-        };
-
-        var fwdBtn = document.createElement('button');
-        fwdBtn.id = 'customSeekFwd';
-        fwdBtn.className = 'plyr-seek-symbol-btn';
-        fwdBtn.innerHTML = '⟳';
-        fwdBtn.onclick = function(e) {
-          e.stopPropagation();
-          plyrInstance.currentTime = Math.min(plyrInstance.duration || 0, plyrInstance.currentTime + 5);
-        };
-
-        playBtn.parentNode.insertBefore(backBtn, playBtn);
-        playBtn.parentNode.insertBefore(fwdBtn, playBtn.nextSibling);
-      }
-    }
-
-    function initOrSwitchVideo(id) {
-      var container = document.getElementById('player-container');
-      if (!id) {
-        if (plyrInstance) {
-          try { plyrInstance.stop(); } catch (e) {}
+    function loadVideo(id) {
+      queuedId = id || '';
+      if (isReady && player && typeof player.loadVideoById === 'function') {
+        if (queuedId) {
+          player.setPlaybackRate(1.0);
+          player.loadVideoById(queuedId);
+          player.playVideo();
+        } else {
+          player.stopVideo();
         }
-        return;
-      }
-
-      if (!plyrInstance) {
-        container.innerHTML = '<div id="player" data-plyr-provider="youtube" data-plyr-embed-id="' + id + '"></div>';
-        plyrInstance = new Plyr('#player', {
-          youtube: {
-            noCookie: true,
-            rel: 0,
-            showinfo: 0,
-            iv_load_policy: 3,
-            modestbranding: 1,
-            playsinline: 1,
-            enablejsapi: 1
-          },
-          controls: [
-            'play-large',
-            'play',
-            'progress',
-            'current-time',
-            'duration',
-            'mute',
-            'volume',
-            'settings',
-            'fullscreen'
-          ],
-          settings: ['quality', 'speed'],
-          quality: {
-            default: 1080,
-            options: [1080, 720, 480, 360],
-            forced: true,
-            onChange: function(q) { changeYouTubeQuality(q); }
-          },
-          speed: {
-            selected: 1,
-            options: [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2]
-          },
-          fullscreen: { enabled: true, fallback: true, iosNative: false }
-        });
-
-        plyrInstance.on('ready', function() {
-          plyrInstance.volume = 1.0;
-          plyrInstance.muted = false;
-          injectSkipButtons();
-          changeYouTubeQuality(1080);
-          setTimeout(function() { plyrInstance.play(); }, 250);
-        });
-
-        plyrInstance.on('play', function() {
-          if (plyrInstance.volume < 0.95) plyrInstance.volume = 1.0;
-        });
-
-        plyrInstance.on('enterfullscreen', function() {
-          sendMsg({ type: 'fullscreen', value: true });
-        });
-
-        plyrInstance.on('exitfullscreen', function() {
-          sendMsg({ type: 'fullscreen', value: false });
-        });
-      } else {
-        plyrInstance.source = {
-          type: 'video',
-          sources: [{ src: id, provider: 'youtube' }]
-        };
-        setTimeout(function() {
-          plyrInstance.volume = 1.0;
-          plyrInstance.muted = false;
-          changeYouTubeQuality(1080);
-          plyrInstance.play();
-        }, 350);
       }
     }
 
-    function resumeAt(sec) {
-      if (plyrInstance) {
-        plyrInstance.muted = false;
-        plyrInstance.volume = 1.0;
-        plyrInstance.currentTime = sec;
-        plyrInstance.play();
+    function playVideo() {
+      if (isReady && player && typeof player.playVideo === 'function') {
+        player.playVideo();
       }
     }
 
-    function exitFsIfActive() {
-      if (plyrInstance && plyrInstance.fullscreen && plyrInstance.fullscreen.active) {
-        plyrInstance.fullscreen.exit();
+    function pauseVideo() {
+      if (isReady && player && typeof player.pauseVideo === 'function') {
+        player.pauseVideo();
       }
     }
 
-    function stopAll() {
-      if (plyrInstance) {
-        try { plyrInstance.stop(); } catch (e) {}
+    function stopVideo() {
+      if (isReady && player && typeof player.stopVideo === 'function') {
+        player.stopVideo();
+      }
+    }
+
+    function seekToSec(sec) {
+      if (isReady && player && typeof player.seekTo === 'function') {
+        player.seekTo(sec, true);
+      }
+    }
+
+    function setSpeed(rate) {
+      if (isReady && player && typeof player.setPlaybackRate === 'function') {
+        player.setPlaybackRate(rate);
+      }
+    }
+
+    function setQuality(q) {
+      var map = { '1080p': 'hd1080', '720p': 'hd720', '480p': 'large', '360p': 'medium', 'Auto': 'default' };
+      var target = map[q] || 'default';
+      if (isReady && player) {
+        try {
+          if (typeof player.setPlaybackQualityRange === 'function') {
+            player.setPlaybackQualityRange(target, target);
+          }
+          if (typeof player.setPlaybackQuality === 'function') {
+            player.setPlaybackQuality(target);
+          }
+        } catch (e) {}
       }
     }
 
     setInterval(function() {
-      if (plyrInstance && plyrInstance.playing) {
-        sendMsg({ type: 'time', current: plyrInstance.currentTime || 0 });
+      if (isReady && player && typeof player.getCurrentTime === 'function') {
+        var cur = player.getCurrentTime() || 0;
+        var dur = player.getDuration() || 0;
+        sendMsg({ type: 'time', current: cur, duration: dur });
       }
-    }, 1000);
-
-    window.addEventListener('load', function() {
-      sendMsg({ type: 'bridge_ready' });
-    });
+    }, 350);
   </script>
 </body>
 </html>
@@ -340,22 +270,46 @@ class _DeblevateStudioPlayerScreenState
   void _handlePlayerMessage(JavaScriptMessage message) {
     if (!mounted) return;
     try {
-      final data = jsonDecode(message.message) as Map<String, dynamic>;
+      final data = jsonDecode(message.message) as DynamicMap;
       final type = data['type'];
 
-      if (type == 'bridge_ready') {
+      if (type == 'ready') {
         _bridgeReady = true;
         if (_pendingVideoId.isNotEmpty) {
           _videoWebController.runJavaScript(
-            'initOrSwitchVideo(${jsonEncode(_pendingVideoId)});',
+            'loadVideo(${jsonEncode(_pendingVideoId)});',
           );
         }
-      } else if (type == 'fullscreen') {
-        final shouldFs = data['value'] == true;
-        _setFullScreenState(shouldFs);
+      } else if (type == 'state') {
+        final state = (data['state'] as num?)?.toInt() ?? -1;
+        setState(() {
+          if (state == 1) {
+            _isPlaying = true;
+            _isBuffering = false;
+            _scheduleHudHide();
+          } else if (state == 2 || state == 0) {
+            _isPlaying = false;
+            _isBuffering = false;
+            _showControls = true;
+            _hudHideTimer?.cancel();
+          } else if (state == 3) {
+            _isBuffering = true;
+          }
+        });
       } else if (type == 'time') {
         final cur = (data['current'] as num?)?.toDouble() ?? 0;
+        final dur = (data['duration'] as num?)?.toDouble() ?? 0;
         final vid = _currentModule.videoId.trim();
+
+        setState(() {
+          if (!_isDraggingSlider) {
+            _currentSeconds = cur;
+          }
+          if (dur > 0) {
+            _totalSeconds = dur;
+          }
+        });
+
         final secInt = cur.floor();
         if (vid.isNotEmpty &&
             secInt > 5 &&
@@ -368,20 +322,21 @@ class _DeblevateStudioPlayerScreenState
     } catch (_) {}
   }
 
-  Future<void> _setFullScreenState(bool enable) async {
-    if (_isFullScreen == enable) return;
-    setState(() => _isFullScreen = enable);
-    if (enable) {
-      await SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
-      await SystemChrome.setPreferredOrientations([
-        DeviceOrientation.landscapeLeft,
-        DeviceOrientation.landscapeRight,
-      ]);
+  void _scheduleHudHide() {
+    _hudHideTimer?.cancel();
+    _hudHideTimer = Timer(const Duration(milliseconds: 3500), () {
+      if (mounted && _isPlaying && !_isDraggingSlider) {
+        setState(() => _showControls = false);
+      }
+    });
+  }
+
+  void _toggleHudVisibility() {
+    setState(() => _showControls = !_showControls);
+    if (_showControls && _isPlaying) {
+      _scheduleHudHide();
     } else {
-      await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
-      await SystemChrome.setPreferredOrientations([
-        DeviceOrientation.portraitUp,
-      ]);
+      _hudHideTimer?.cancel();
     }
   }
 
@@ -397,6 +352,12 @@ class _DeblevateStudioPlayerScreenState
     setState(() {
       _activePlayableIndex = playableIdx;
       _pendingVideoId = vid;
+      _playbackSpeed = 1.0;
+      _isPlaying = false;
+      _isBuffering = !isSlideOnly;
+      _showControls = true;
+      _currentSeconds = 0;
+      _totalSeconds = 0;
       _lastSavedSecond = -1;
       _pendingResumeSeconds = 0;
       _showResumeBanner = false;
@@ -415,7 +376,7 @@ class _DeblevateStudioPlayerScreenState
 
     if (_bridgeReady) {
       await _videoWebController.runJavaScript(
-        'initOrSwitchVideo(${jsonEncode(vid)});',
+        'loadVideo(${jsonEncode(vid)});',
       );
     }
 
@@ -442,28 +403,193 @@ class _DeblevateStudioPlayerScreenState
     });
 
     if (resume && target > 0) {
-      await _videoWebController.runJavaScript('resumeAt($target);');
-    } else {
-      await _videoWebController.runJavaScript('resumeAt(0);');
+      setState(() => _currentSeconds = target);
+      await _videoWebController.runJavaScript('seekToSec($target);');
     }
+    await _videoWebController.runJavaScript('playVideo();');
+    _scheduleHudHide();
+  }
+
+  Future<void> _togglePlayPause() async {
+    if (_isPlaying) {
+      setState(() {
+        _isPlaying = false;
+        _showControls = true;
+      });
+      _hudHideTimer?.cancel();
+      await _videoWebController.runJavaScript('pauseVideo();');
+    } else {
+      setState(() {
+        _isPlaying = true;
+        _showControls = true;
+      });
+      _scheduleHudHide();
+      await _videoWebController.runJavaScript('playVideo();');
+    }
+  }
+
+  Future<void> _skipBy(int seconds, {bool showBadge = false}) async {
+    double target = _currentSeconds + seconds;
+    if (target < 0) target = 0;
+    if (_totalSeconds > 0 && target > _totalSeconds) target = _totalSeconds;
+
+    setState(() {
+      _currentSeconds = target;
+      if (showBadge) {
+        _seekFeedbackText = seconds > 0 ? '+${seconds}s' : '${seconds}s';
+      }
+    });
+
+    if (showBadge) {
+      _seekFeedbackTimer?.cancel();
+      _seekFeedbackTimer = Timer(const Duration(milliseconds: 650), () {
+        if (mounted) setState(() => _seekFeedbackText = null);
+      });
+    } else if (_isPlaying) {
+      _scheduleHudHide();
+    }
+
+    await _videoWebController.runJavaScript('seekToSec($target);');
+  }
+
+  void _openPlayerSettingsSheet() {
+    _hudHideTimer?.cancel();
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: const Color(0xFF12091E),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheetState) {
+          return SafeArea(
+            child: Padding(
+              padding: const EdgeInsets.all(18),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    'Playback Speed',
+                    style: TextStyle(
+                      fontWeight: FontWeight.bold,
+                      fontSize: 14,
+                      color: Color(0xFF00C988),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0].map((s) {
+                      final active = _playbackSpeed == s;
+                      return ChoiceChip(
+                        label: Text('${s}x'),
+                        selected: active,
+                        selectedColor: const Color(0xFF00C988),
+                        backgroundColor: const Color(0xFF1E1035),
+                        labelStyle: TextStyle(
+                          color: active ? Colors.black : Colors.white,
+                          fontWeight: FontWeight.bold,
+                        ),
+                        onSelected: (_) async {
+                          setState(() => _playbackSpeed = s);
+                          setSheetState(() {});
+                          await _videoWebController
+                              .runJavaScript('setSpeed($s);');
+                        },
+                      );
+                    }).toList(),
+                  ),
+                  const SizedBox(height: 18),
+                  const Text(
+                    'Video Quality',
+                    style: TextStyle(
+                      fontWeight: FontWeight.bold,
+                      fontSize: 14,
+                      color: Color(0xFFC084FC),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: ['Auto', '1080p', '720p', '480p', '360p'].map((q) {
+                      final active = _selectedQuality == q;
+                      return ChoiceChip(
+                        label: Text(q),
+                        selected: active,
+                        selectedColor: const Color(0xFFC084FC),
+                        backgroundColor: const Color(0xFF1E1035),
+                        labelStyle: TextStyle(
+                          color: active ? Colors.black : Colors.white,
+                          fontWeight: FontWeight.bold,
+                        ),
+                        onSelected: (_) async {
+                          setState(() => _selectedQuality = q);
+                          setSheetState(() {});
+                          await _videoWebController.runJavaScript(
+                            'setQuality(${jsonEncode(q)});',
+                          );
+                        },
+                      );
+                    }).toList(),
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    ).whenComplete(() {
+      if (_isPlaying) _scheduleHudHide();
+    });
+  }
+
+  Future<void> _toggleFullScreen() async {
+    final nextState = !_isFullScreen;
+    setState(() {
+      _isFullScreen = nextState;
+      _showControls = true;
+    });
+    if (nextState) {
+      await SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
+      await SystemChrome.setPreferredOrientations([
+        DeviceOrientation.landscapeLeft,
+        DeviceOrientation.landscapeRight,
+      ]);
+    } else {
+      await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+      await SystemChrome.setPreferredOrientations([
+        DeviceOrientation.portraitUp,
+      ]);
+    }
+    if (_isPlaying) _scheduleHudHide();
   }
 
   Future<void> _handleBackNavigation() async {
     if (_isFullScreen) {
-      try {
-        await _videoWebController.runJavaScript('exitFsIfActive();');
-      } catch (_) {}
-      await _setFullScreenState(false);
+      await _toggleFullScreen();
       return;
     }
     try {
-      await _videoWebController.runJavaScript('stopAll();');
+      await _videoWebController.runJavaScript('stopVideo();');
     } catch (_) {}
     await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     await SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);
     if (mounted) {
       Navigator.of(context).pop();
     }
+  }
+
+  String _formatDuration(double seconds) {
+    final d = Duration(seconds: seconds.round());
+    final mins = d.inMinutes.remainder(60).toString().padLeft(2, '0');
+    final secs = d.inSeconds.remainder(60).toString().padLeft(2, '0');
+    if (d.inHours > 0) {
+      return '${d.inHours}:$mins:$secs';
+    }
+    return '$mins:$secs';
   }
 
   String get _reactionKey {
@@ -800,10 +926,283 @@ class _DeblevateStudioPlayerScreenState
 
   @override
   void dispose() {
+    _hudHideTimer?.cancel();
+    _seekFeedbackTimer?.cancel();
     _viewerRef.remove();
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);
     super.dispose();
+  }
+
+  Widget _buildNativePlayerBox() {
+    final maxSlider = _totalSeconds > 0 ? _totalSeconds : 1.0;
+    final sliderVal = _currentSeconds.clamp(0.0, maxSlider);
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final boxWidth = constraints.maxWidth;
+        return GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: _toggleHudVisibility,
+          onDoubleTapDown: (details) {
+            final isLeft = details.localPosition.dx < boxWidth / 2;
+            _skipBy(isLeft ? -5 : 5, showBadge: true);
+          },
+          onDoubleTap: () {},
+          child: Container(
+            color: Colors.black,
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                AbsorbPointer(
+                  child: WebViewWidget(controller: _videoWebController),
+                ),
+                if (_isBuffering)
+                  const Center(
+                    child: CircularProgressIndicator(color: Color(0xFF00C988)),
+                  ),
+                if (_seekFeedbackText != null)
+                  Center(
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 18, vertical: 10),
+                      decoration: BoxDecoration(
+                        color: Colors.black87,
+                        borderRadius: BorderRadius.circular(24),
+                        border: Border.all(color: const Color(0xFF00C988)),
+                      ),
+                      child: Text(
+                        _seekFeedbackText!,
+                        style: const TextStyle(
+                          color: Color(0xFF00C988),
+                          fontWeight: FontWeight.bold,
+                          fontSize: 16,
+                        ),
+                      ),
+                    ),
+                  ),
+                IgnorePointer(
+                  ignoring: !_showControls,
+                  child: AnimatedOpacity(
+                    opacity: _showControls ? 1.0 : 0.0,
+                    duration: const Duration(milliseconds: 220),
+                    child: Container(
+                      decoration: const BoxDecoration(
+                        gradient: LinearGradient(
+                          begin: Alignment.topCenter,
+                          end: Alignment.bottomCenter,
+                          colors: [
+                            Colors.black87,
+                            Colors.black26,
+                            Colors.black26,
+                            Colors.black87,
+                          ],
+                          stops: [0.0, 0.25, 0.72, 1.0],
+                        ),
+                      ),
+                      child: SafeArea(
+                        top: _isFullScreen,
+                        bottom: _isFullScreen,
+                        child: Column(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Padding(
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 10, vertical: 6),
+                              child: Row(
+                                children: [
+                                  if (_isFullScreen) ...[
+                                    IconButton(
+                                      icon: const Icon(
+                                        Icons.arrow_back_rounded,
+                                        color: Colors.white,
+                                      ),
+                                      onPressed: _handleBackNavigation,
+                                    ),
+                                    Expanded(
+                                      child: Text(
+                                        _currentModule.title,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: const TextStyle(
+                                          color: Colors.white,
+                                          fontWeight: FontWeight.bold,
+                                          fontSize: 14,
+                                        ),
+                                      ),
+                                    ),
+                                  ] else
+                                    const Spacer(),
+                                  InkWell(
+                                    onTap: _openPlayerSettingsSheet,
+                                    borderRadius: BorderRadius.circular(20),
+                                    child: Container(
+                                      padding: const EdgeInsets.symmetric(
+                                          horizontal: 10, vertical: 5),
+                                      decoration: BoxDecoration(
+                                        color: Colors.black54,
+                                        borderRadius: BorderRadius.circular(20),
+                                        border:
+                                            Border.all(color: Colors.white24),
+                                      ),
+                                      child: Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          const Icon(Icons.tune_rounded,
+                                              size: 14,
+                                              color: Color(0xFF00C988)),
+                                          const SizedBox(width: 5),
+                                          Text(
+                                            '${_playbackSpeed}x • $_selectedQuality',
+                                            style: const TextStyle(
+                                              color: Colors.white,
+                                              fontSize: 11,
+                                              fontWeight: FontWeight.bold,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            Row(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                _hudCircleButton(
+                                  icon: Icons.replay_5_rounded,
+                                  size: 44,
+                                  onTap: () => _skipBy(-5),
+                                ),
+                                const SizedBox(width: 28),
+                                _hudCircleButton(
+                                  icon: _isPlaying
+                                      ? Icons.pause_rounded
+                                      : Icons.play_arrow_rounded,
+                                  size: 58,
+                                  isPrimary: true,
+                                  onTap: _togglePlayPause,
+                                ),
+                                const SizedBox(width: 28),
+                                _hudCircleButton(
+                                  icon: Icons.forward_5_rounded,
+                                  size: 44,
+                                  onTap: () => _skipBy(5),
+                                ),
+                              ],
+                            ),
+                            Padding(
+                              padding: const EdgeInsets.fromLTRB(12, 0, 6, 4),
+                              child: Row(
+                                children: [
+                                  Text(
+                                    _formatDuration(_currentSeconds),
+                                    style: const TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                  Expanded(
+                                    child: SliderTheme(
+                                      data: SliderTheme.of(context).copyWith(
+                                        thumbShape:
+                                            const RoundSliderThumbShape(
+                                                enabledThumbRadius: 6),
+                                        overlayShape:
+                                            const RoundSliderOverlayShape(
+                                                overlayRadius: 12),
+                                        trackHeight: 3,
+                                      ),
+                                      child: Slider(
+                                        value: sliderVal,
+                                        min: 0,
+                                        max: maxSlider,
+                                        activeColor: const Color(0xFF00C988),
+                                        inactiveColor: Colors.white30,
+                                        onChangeStart: (_) {
+                                          _hudHideTimer?.cancel();
+                                          setState(
+                                              () => _isDraggingSlider = true);
+                                        },
+                                        onChanged: (val) {
+                                          setState(
+                                              () => _currentSeconds = val);
+                                        },
+                                        onChangeEnd: (val) async {
+                                          setState(
+                                              () => _isDraggingSlider = false);
+                                          await _videoWebController
+                                              .runJavaScript('seekToSec($val);');
+                                          if (_isPlaying) _scheduleHudHide();
+                                        },
+                                      ),
+                                    ),
+                                  ),
+                                  Text(
+                                    _formatDuration(_totalSeconds),
+                                    style: const TextStyle(
+                                      color: Colors.white70,
+                                      fontSize: 11,
+                                    ),
+                                  ),
+                                  IconButton(
+                                    icon: Icon(
+                                      _isFullScreen
+                                          ? Icons.fullscreen_exit_rounded
+                                          : Icons.fullscreen_rounded,
+                                      color: Colors.white,
+                                      size: 22,
+                                    ),
+                                    onPressed: _toggleFullScreen,
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _hudCircleButton({
+    required IconData icon,
+    required double size,
+    required VoidCallback onTap,
+    bool isPrimary = false,
+  }) {
+    return Material(
+      color: isPrimary ? const Color(0xFF00C988) : Colors.black54,
+      shape: const CircleBorder(),
+      child: InkWell(
+        onTap: onTap,
+        customBorder: const CircleBorder(),
+        child: Container(
+          width: size,
+          height: size,
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            border: Border.all(
+              color: isPrimary ? const Color(0xFF00C988) : Colors.white30,
+            ),
+          ),
+          child: Icon(
+            icon,
+            color: isPrimary ? Colors.black : Colors.white,
+            size: size * 0.58,
+          ),
+        ),
+      ),
+    );
   }
 
   @override
@@ -873,30 +1272,10 @@ class _DeblevateStudioPlayerScreenState
               ),
             if (hasVideo)
               _isFullScreen
-                  ? Expanded(
-                      child: Stack(
-                        children: [
-                          WebViewWidget(controller: _videoWebController),
-                          Positioned(
-                            top: 10,
-                            left: 12,
-                            child: SafeArea(
-                              child: CircleAvatar(
-                                backgroundColor: Colors.black54,
-                                child: IconButton(
-                                  icon: const Icon(Icons.arrow_back_rounded,
-                                      color: Colors.white),
-                                  onPressed: _handleBackNavigation,
-                                ),
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    )
+                  ? Expanded(child: _buildNativePlayerBox())
                   : AspectRatio(
                       aspectRatio: 16 / 9,
-                      child: WebViewWidget(controller: _videoWebController),
+                      child: _buildNativePlayerBox(),
                     ),
             if (!_isFullScreen)
               Expanded(
@@ -908,149 +1287,249 @@ class _DeblevateStudioPlayerScreenState
                       decoration: BoxDecoration(
                         color: const Color(0xFF12091E),
                         borderRadius: BorderRadius.circular(14),
-                        border: Border.all(color: const Color(0x449333EA)),
+                        border: Border.all(color: Colors.white12),
                       ),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
+                          Text(
+                            mod.title,
+                            style: const TextStyle(
+                              fontSize: 15,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                          const SizedBox(height: 10),
                           Row(
-                            crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Expanded(
-                                child: Text(
-                                  mod.title,
-                                  style: const TextStyle(
-                                    fontSize: 16,
-                                    fontWeight: FontWeight.bold,
-                                    color: Color(0xFF00C988),
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(width: 8),
                               StreamBuilder<DatabaseEvent>(
                                 stream: _dbRef(
                                         'live_viewers/${widget.course.key}')
                                     .onValue,
                                 builder: (context, snap) {
-                                  final raw = snap.data?.snapshot.value;
-                                  final count = raw is Map ? raw.length : 1;
+                                  final val = snap.data?.snapshot.value;
+                                  final count = (val is Map) ? val.length : 1;
                                   return Container(
                                     padding: const EdgeInsets.symmetric(
                                         horizontal: 10, vertical: 4),
                                     decoration: BoxDecoration(
-                                      color: const Color(0x2200C988),
+                                      color: const Color(0x26EF4444),
                                       borderRadius: BorderRadius.circular(20),
                                       border: Border.all(
-                                          color: const Color(0xFF00C988)),
+                                          color: Colors.redAccent
+                                              .withValues(alpha: 0.5)),
                                     ),
                                     child: Text(
-                                      '● $count Watching',
+                                      '🔴 $count Watching',
                                       style: const TextStyle(
-                                          fontSize: 11,
-                                          fontWeight: FontWeight.bold,
-                                          color: Color(0xFF00C988)),
+                                        color: Colors.redAccent,
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.bold,
+                                      ),
                                     ),
                                   );
                                 },
                               ),
-                            ],
-                          ),
-                          const SizedBox(height: 10),
-                          _buildReactionsRow(),
-                        ],
-                      ),
-                    ),
-                    if (hasSheet) ...[
-                      const SizedBox(height: 12),
-                      Container(
-                        padding: const EdgeInsets.all(14),
-                        decoration: BoxDecoration(
-                          color: const Color(0xFF12091E),
-                          borderRadius: BorderRadius.circular(14),
-                          border: Border.all(color: const Color(0x4400C988)),
-                        ),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            const Text(
-                              '📑 CLASS MATERIALS',
-                              style: TextStyle(
-                                  fontWeight: FontWeight.bold, fontSize: 13),
-                            ),
-                            const SizedBox(height: 10),
-                            Wrap(
-                              spacing: 10,
-                              runSpacing: 8,
-                              children: [
-                                if (!isFolder && _slideWebController != null)
-                                  OutlinedButton.icon(
-                                    onPressed: () => setState(() =>
-                                        _showSlideViewer = !_showSlideViewer),
-                                    icon: const Icon(Icons.menu_book_rounded,
-                                        size: 18),
-                                    label: Text(_showSlideViewer
-                                        ? 'Hide Slide'
-                                        : '📖 Lecture Slide'),
-                                    style: OutlinedButton.styleFrom(
-                                      foregroundColor: const Color(0xFFC084FC),
-                                      side: const BorderSide(
-                                          color: Color(0xFF9333EA)),
+                              const Spacer(),
+                              if (hasSheet) ...[
+                                OutlinedButton.icon(
+                                  onPressed: () {
+                                    if (isFolder) {
+                                      openExternalUrl(mod.sheetUrl);
+                                    } else {
+                                      setState(() =>
+                                          _showSlideViewer = !_showSlideViewer);
+                                    }
+                                  },
+                                  icon: Icon(
+                                    isFolder
+                                        ? Icons.folder_open_rounded
+                                        : Icons.visibility_rounded,
+                                    size: 16,
+                                    color: const Color(0xFFFBBF24),
+                                  ),
+                                  label: Text(
+                                    isFolder
+                                        ? 'Open Folder'
+                                        : (_showSlideViewer
+                                            ? 'Hide Sheet'
+                                            : 'View Sheet'),
+                                    style: const TextStyle(
+                                      color: Color(0xFFFBBF24),
+                                      fontSize: 11.5,
+                                      fontWeight: FontWeight.bold,
                                     ),
                                   ),
+                                  style: OutlinedButton.styleFrom(
+                                    side: const BorderSide(
+                                        color: Color(0x80FBBF24)),
+                                    padding: const EdgeInsets.symmetric(
+                                        horizontal: 10, vertical: 6),
+                                  ),
+                                ),
+                                const SizedBox(width: 6),
                                 ElevatedButton.icon(
                                   onPressed: () => downloadPdfDirectly(
                                       context, mod.title, mod.sheetUrl),
-                                  icon: Icon(
-                                      isFolder
-                                          ? Icons.folder_open_rounded
-                                          : Icons.download_rounded,
-                                      size: 18),
-                                  label: Text(isFolder
-                                      ? 'Open PDF Drive Folder'
-                                      : '⬇ Download PDF'),
+                                  icon: const Icon(Icons.download_rounded,
+                                      size: 16),
+                                  label: const Text('PDF',
+                                      style: TextStyle(
+                                          fontWeight: FontWeight.bold,
+                                          fontSize: 11.5)),
                                   style: ElevatedButton.styleFrom(
                                     backgroundColor: const Color(0xFF00C988),
                                     foregroundColor: Colors.black,
+                                    padding: const EdgeInsets.symmetric(
+                                        horizontal: 10, vertical: 6),
                                   ),
                                 ),
                               ],
-                            ),
-                            if (_showSlideViewer &&
-                                _slideWebController != null) ...[
-                              const SizedBox(height: 12),
-                              SizedBox(
-                                height: 360,
-                                child: ClipRRect(
-                                  borderRadius: BorderRadius.circular(10),
-                                  child: WebViewWidget(
-                                      controller: _slideWebController!),
-                                ),
-                              ),
                             ],
-                          ],
+                          ),
+                          const SizedBox(height: 10),
+                          StreamBuilder<DatabaseEvent>(
+                            stream: _dbRef(
+                                    'reactions/${widget.course.key}/$_reactionKey')
+                                .onValue,
+                            builder: (context, snap) {
+                              int likes = 0;
+                              int loves = 0;
+                              int fires = 0;
+                              String? myType;
+
+                              final raw = snap.data?.snapshot.value;
+                              if (raw is Map) {
+                                raw.forEach((uid, val) {
+                                  if (val is Map) {
+                                    final t = (val['type'] ?? '').toString();
+                                    if (t == 'like') likes++;
+                                    if (t == 'love') loves++;
+                                    if (t == 'fire') fires++;
+                                    if (uid.toString() == widget.user.uid) {
+                                      myType = t;
+                                    }
+                                  }
+                                });
+                              }
+
+                              Widget reactBtn(
+                                  String type, String emoji, int cnt) {
+                                final active = myType == type;
+                                return InkWell(
+                                  onTap: () => _toggleReaction(type, myType),
+                                  borderRadius: BorderRadius.circular(20),
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(
+                                        horizontal: 10, vertical: 5),
+                                    decoration: BoxDecoration(
+                                      color: active
+                                          ? const Color(0x3300C988)
+                                          : Colors.white10,
+                                      borderRadius: BorderRadius.circular(20),
+                                      border: Border.all(
+                                        color: active
+                                            ? const Color(0xFF00C988)
+                                            : Colors.white12,
+                                      ),
+                                    ),
+                                    child: Text(
+                                      '$emoji $cnt',
+                                      style: const TextStyle(
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.bold),
+                                    ),
+                                  ),
+                                );
+                              }
+
+                              return Wrap(
+                                spacing: 8,
+                                children: [
+                                  reactBtn('like', '👍', likes),
+                                  reactBtn('love', '❤️', loves),
+                                  reactBtn('fire', '🔥', fires),
+                                ],
+                              );
+                            },
+                          ),
+                        ],
+                      ),
+                    ),
+                    if (_showSlideViewer && _slideWebController != null) ...[
+                      const SizedBox(height: 12),
+                      Container(
+                        height: 360,
+                        clipBehavior: Clip.antiAlias,
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(color: const Color(0x66FBBF24)),
                         ),
+                        child: WebViewWidget(controller: _slideWebController!),
                       ),
                     ],
                     const SizedBox(height: 16),
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        const Text(
-                          '✨ CLASS PLAYLIST',
-                          style: TextStyle(
-                              fontWeight: FontWeight.bold, fontSize: 14),
-                        ),
-                        Text(
-                          '${widget.course.playableModules.length} Modules',
-                          style: const TextStyle(
-                              color: Color(0xFF06B6D4),
-                              fontSize: 12,
-                              fontWeight: FontWeight.bold),
-                        ),
-                      ],
+                    Text(
+                      'Course Playlist (${widget.course.playableModules.length} Classes)',
+                      style: const TextStyle(
+                        fontWeight: FontWeight.bold,
+                        fontSize: 14,
+                        color: Color(0xFFC084FC),
+                      ),
                     ),
-                    const SizedBox(height: 10),
-                    ..._buildPlaylistWidgets(),
+                    const SizedBox(height: 8),
+                    ...List.generate(widget.course.playableModules.length,
+                        (idx) {
+                      final item = widget.course.playableModules[idx];
+                      final isSelected = idx == _activePlayableIndex;
+                      final isSlideItem = item.videoId.trim().isEmpty;
+
+                      return Card(
+                        color: isSelected
+                            ? const Color(0x2600C988)
+                            : const Color(0xFF12091E),
+                        margin: const EdgeInsets.only(bottom: 8),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12),
+                          side: BorderSide(
+                            color: isSelected
+                                ? const Color(0xFF00C988)
+                                : Colors.white12,
+                          ),
+                        ),
+                        child: ListTile(
+                          dense: true,
+                          leading: CircleAvatar(
+                            radius: 16,
+                            backgroundColor: isSelected
+                                ? const Color(0xFF00C988)
+                                : const Color(0xFF1E1035),
+                            child: Icon(
+                              isSlideItem
+                                  ? Icons.picture_as_pdf_rounded
+                                  : (isSelected
+                                      ? Icons.equalizer_rounded
+                                      : Icons.play_arrow_rounded),
+                              size: 18,
+                              color: isSelected ? Colors.black : Colors.white,
+                            ),
+                          ),
+                          title: Text(
+                            item.title,
+                            style: TextStyle(
+                              fontWeight: isSelected
+                                  ? FontWeight.bold
+                                  : FontWeight.w500,
+                              color: isSelected
+                                  ? const Color(0xFF00C988)
+                                  : Colors.white,
+                              fontSize: 13,
+                            ),
+                          ),
+                          onTap: () => _loadModule(idx),
+                        ),
+                      );
+                    }),
                     const SizedBox(height: 60),
                   ],
                 ),
@@ -1060,185 +1539,5 @@ class _DeblevateStudioPlayerScreenState
       ),
     );
   }
-
-  Widget _buildReactionsRow() {
-    return StreamBuilder<DatabaseEvent>(
-      stream: _dbRef('reactions/${widget.course.key}/$_reactionKey').onValue,
-      builder: (context, snap) {
-        final raw = snap.data?.snapshot.value;
-        final counts = {'like': 0, 'love': 0, 'wow': 0, 'sad': 0};
-        String? myType;
-        final List<String> names = [];
-
-        if (raw is Map) {
-          raw.forEach((uid, val) {
-            if (val is Map) {
-              final t = (val['type'] ?? '').toString();
-              final n = (val['name'] ?? '').toString();
-              if (counts.containsKey(t)) {
-                counts[t] = counts[t]! + 1;
-                if (n.isNotEmpty && !names.contains(n)) names.add(n);
-              }
-              if (uid.toString() == widget.user.uid) {
-                myType = t;
-              }
-            }
-          });
-        }
-
-        Widget chip(String type, String emoji) {
-          final active = myType == type;
-          return InkWell(
-            onTap: () => _toggleReaction(type, myType),
-            borderRadius: BorderRadius.circular(14),
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-              decoration: BoxDecoration(
-                color: active
-                    ? const Color(0x3300C988)
-                    : const Color(0x1A9333EA),
-                borderRadius: BorderRadius.circular(14),
-                border: Border.all(
-                  color: active
-                      ? const Color(0xFF00C988)
-                      : const Color(0x449333EA),
-                ),
-              ),
-              child: Text(
-                '$emoji ${counts[type]}',
-                style:
-                    const TextStyle(fontWeight: FontWeight.bold, fontSize: 12),
-              ),
-            ),
-          );
-        }
-
-        return Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Wrap(
-              spacing: 8,
-              children: [
-                chip('like', '👍'),
-                chip('love', '❤️'),
-                chip('wow', '😲'),
-                chip('sad', '😢'),
-              ],
-            ),
-            if (names.isNotEmpty) ...[
-              const SizedBox(height: 6),
-              Text(
-                'Reacted by: ${names.take(2).join(', ')}${names.length > 2 ? ' and others' : ''}',
-                style: const TextStyle(
-                    color: Color(0xFF00C988),
-                    fontSize: 11,
-                    fontWeight: FontWeight.w600),
-              ),
-            ],
-          ],
-        );
-      },
-    );
-  }
-
-  List<Widget> _buildPlaylistWidgets() {
-    final List<Widget> widgets = [];
-    int playableIdx = 0;
-
-    for (final mod in widget.course.modules) {
-      if (mod.isSection) {
-        final isBotany = mod.sectionHeader!.contains('উদ্ভিদবিজ্ঞান') ||
-            mod.sectionHeader!.toLowerCase().contains('botany');
-        widgets.add(
-          Container(
-            margin: const EdgeInsets.only(top: 8, bottom: 6),
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-            decoration: BoxDecoration(
-              color: isBotany
-                  ? const Color(0x2200C988)
-                  : const Color(0x2206B6D4),
-              borderRadius: BorderRadius.circular(6),
-              border: Border(
-                left: BorderSide(
-                  color: isBotany
-                      ? const Color(0xFF00C988)
-                      : const Color(0xFF06B6D4),
-                  width: 3,
-                ),
-              ),
-            ),
-            child: Text(
-              mod.sectionHeader!,
-              style: TextStyle(
-                color: isBotany
-                    ? const Color(0xFF00C988)
-                    : const Color(0xFF06B6D4),
-                fontWeight: FontWeight.bold,
-                fontSize: 12,
-              ),
-            ),
-          ),
-        );
-        continue;
-      }
-
-      final currentIndex = playableIdx;
-      final isSelected = currentIndex == _activePlayableIndex;
-      final hasVid = mod.videoId.trim().isNotEmpty;
-
-      widgets.add(
-        Card(
-          color:
-              isSelected ? const Color(0x2400C988) : const Color(0xFF12091E),
-          margin: const EdgeInsets.only(bottom: 8),
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(12),
-            side: BorderSide(
-              color: isSelected
-                  ? const Color(0xFF00C988)
-                  : const Color(0x339333EA),
-            ),
-          ),
-          child: ListTile(
-            dense: true,
-            leading: ClipRRect(
-              borderRadius: BorderRadius.circular(6),
-              child: SizedBox(
-                width: 72,
-                height: 42,
-                child: hasVid
-                    ? Image.network(
-                        'https://img.youtube.com/vi/${mod.videoId}/mqdefault.jpg',
-                        fit: BoxFit.cover,
-                      )
-                    : Container(
-                        color: const Color(0xFF1E1035),
-                        child: const Icon(Icons.picture_as_pdf_rounded,
-                            color: Color(0xFFC084FC)),
-                      ),
-              ),
-            ),
-            title: Text(
-              mod.title,
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              style:
-                  const TextStyle(fontWeight: FontWeight.bold, fontSize: 12.5),
-            ),
-            subtitle: Text(
-              hasVid ? '▶ Click to Watch' : '📖 Slide Only',
-              style: const TextStyle(
-                  color: Color(0xFF00C988),
-                  fontSize: 11,
-                  fontWeight: FontWeight.w600),
-            ),
-            onTap: () => _loadModule(currentIndex),
-          ),
-        ),
-      );
-      playableIdx++;
-    }
-
-    return widgets;
-  }
 }
+// === END OF VIDEO_PLAYER_SCREEN.DART ===
