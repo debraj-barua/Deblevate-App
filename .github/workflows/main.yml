@@ -66,7 +66,7 @@ jobs:
             echo "No custom icon found, keeping default icon."
           fi
 
-      - name: Configure Native Downloader and In-App Updater
+      - name: Configure Native Downloader, TV Support and In-App Updater
         run: |
           mkdir -p android/app/src/main/res/xml
           cat << 'EOF' > android/app/src/main/res/xml/file_paths.xml
@@ -82,12 +82,27 @@ jobs:
           manifest_path = pathlib.Path("android/app/src/main/AndroidManifest.xml")
           txt = manifest_path.read_text()
 
+          tv_features = (
+              "    <uses-feature android:name=\"android.hardware.touchscreen\" android:required=\"false\"/>\n"
+              "    <uses-feature android:name=\"android.software.leanback\" android:required=\"false\"/>\n"
+          )
+          if "android.software.leanback" not in txt:
+              txt = txt.replace("<uses-permission", tv_features + "    <uses-permission", 1) if "<uses-permission" in txt else txt.replace("<application", tv_features + "    <application", 1)
+
           perms = (
               "    <uses-permission android:name=\"android.permission.INTERNET\"/>\n"
               "    <uses-permission android:name=\"android.permission.REQUEST_INSTALL_PACKAGES\"/>\n"
           )
           if "REQUEST_INSTALL_PACKAGES" not in txt:
               txt = txt.replace("<application", perms + "    <application", 1)
+
+          leanback_filter = """
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
+                      </intent-filter>"""
+          if "LEANBACK_LAUNCHER" not in txt and "</activity>" in txt:
+              txt = txt.replace("</activity>", leanback_filter + "\n        </activity>", 1)
 
           provider_xml = """
                 <provider
