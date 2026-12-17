@@ -104,9 +104,18 @@ class DeblevateApp extends StatelessWidget {
     return MaterialApp(
       title: "Deblevate's Dream Edtech",
       debugShowCheckedModeBanner: false,
+      shortcuts: <ShortcutActivator, Intent>{
+        ...WidgetsApp.defaultShortcuts,
+        const SingleActivator(LogicalKeyboardKey.select):
+            const ActivateIntent(),
+        const SingleActivator(LogicalKeyboardKey.gameButtonA):
+            const ActivateIntent(),
+      },
       theme: ThemeData.dark().copyWith(
         scaffoldBackgroundColor: const Color(0xFF05020A),
         primaryColor: const Color(0xFF00C988),
+        focusColor: const Color(0x4400C988),
+        hoverColor: const Color(0x2200C988),
         colorScheme: const ColorScheme.dark(
           primary: Color(0xFF00C988),
           secondary: Color(0xFFC084FC),
