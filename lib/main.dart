@@ -8,6 +8,7 @@ import 'package:google_sign_in/google_sign_in.dart';
 import 'package:http/http.dart' as http;
 import 'course_data.dart';
 import 'tabs.dart';
+import 'planner_quiz.dart';
 import 'updater.dart';
 
 typedef DynamicMap = Map<String, dynamic>;
@@ -687,6 +688,11 @@ class _ProfileEditorScreenState extends State<ProfileEditorScreen> {
   late final TextEditingController _phone1Ctrl;
   late final TextEditingController _phone2Ctrl;
   late final TextEditingController _instCtrl;
+  final FocusNode _nameFocus = FocusNode();
+  final FocusNode _phone1Focus = FocusNode();
+  final FocusNode _phone2Focus = FocusNode();
+  final FocusNode _instFocus = FocusNode();
+  final FocusNode _saveFocus = FocusNode();
   late String _batch;
   late String _classLevel;
   bool _saving = false;
@@ -713,6 +719,11 @@ class _ProfileEditorScreenState extends State<ProfileEditorScreen> {
     _phone1Ctrl.dispose();
     _phone2Ctrl.dispose();
     _instCtrl.dispose();
+    _nameFocus.dispose();
+    _phone1Focus.dispose();
+    _phone2Focus.dispose();
+    _instFocus.dispose();
+    _saveFocus.dispose();
     super.dispose();
   }
 
@@ -775,6 +786,10 @@ class _ProfileEditorScreenState extends State<ProfileEditorScreen> {
         children: [
           TextField(
             controller: _nameCtrl,
+            focusNode: _nameFocus,
+            textInputAction: TextInputAction.next,
+            onSubmitted: (_) =>
+                FocusScope.of(context).requestFocus(_phone1Focus),
             decoration: const InputDecoration(
                 labelText: 'Full Name *', border: OutlineInputBorder()),
           ),
@@ -808,7 +823,11 @@ class _ProfileEditorScreenState extends State<ProfileEditorScreen> {
           const SizedBox(height: 14),
           TextField(
             controller: _phone1Ctrl,
+            focusNode: _phone1Focus,
             keyboardType: TextInputType.phone,
+            textInputAction: TextInputAction.next,
+            onSubmitted: (_) =>
+                FocusScope.of(context).requestFocus(_phone2Focus),
             decoration: const InputDecoration(
                 labelText: 'Personal Mobile *',
                 hintText: '01XXXXXXXXX',
@@ -817,33 +836,24 @@ class _ProfileEditorScreenState extends State<ProfileEditorScreen> {
           const SizedBox(height: 14),
           TextField(
             controller: _phone2Ctrl,
+            focusNode: _phone2Focus,
             keyboardType: TextInputType.phone,
+            textInputAction: TextInputAction.next,
+            onSubmitted: (_) => FocusScope.of(context).requestFocus(_instFocus),
             decoration: const InputDecoration(
                 labelText: 'Secondary Mobile (Optional)',
                 hintText: '01XXXXXXXXX',
                 border: OutlineInputBorder()),
           ),
           const SizedBox(height: 14),
-          Autocomplete<String>(
-            initialValue: TextEditingValue(text: _instCtrl.text),
-            optionsBuilder: (textEditingValue) {
-              final q = textEditingValue.text.toLowerCase().trim();
-              if (q.isEmpty) return const Iterable<String>.empty();
-              return bdColleges.where((c) => c.toLowerCase().contains(q));
-            },
-            onSelected: (selection) => _instCtrl.text = selection,
-            fieldViewBuilder:
-                (context, textController, focusNode, onFieldSubmitted) {
-              textController
-                  .addListener(() => _instCtrl.text = textController.text);
-              return TextField(
-                controller: textController,
-                focusNode: focusNode,
-                decoration: const InputDecoration(
-                    labelText: 'Institution (College Name) *',
-                    border: OutlineInputBorder()),
-              );
-            },
+          TextField(
+            controller: _instCtrl,
+            focusNode: _instFocus,
+            textInputAction: TextInputAction.done,
+            onSubmitted: (_) => FocusScope.of(context).requestFocus(_saveFocus),
+            decoration: const InputDecoration(
+                labelText: 'Institution (College Name) *',
+                border: OutlineInputBorder()),
           ),
           const SizedBox(height: 24),
           if (_saving)
@@ -851,6 +861,7 @@ class _ProfileEditorScreenState extends State<ProfileEditorScreen> {
                 child: CircularProgressIndicator(color: Color(0xFF00C988)))
           else
             ElevatedButton(
+              focusNode: _saveFocus,
               onPressed: _saveProfile,
               style: ElevatedButton.styleFrom(
                 backgroundColor: const Color(0xFF00C988),
@@ -945,6 +956,22 @@ class _MainNavigationState extends State<MainNavigation> {
         ),
         centerTitle: true,
         actions: [
+          IconButton(
+            icon: const Icon(Icons.emoji_events_rounded,
+                color: Color(0xFFC084FC)),
+            tooltip: 'Planner & Quiz',
+            onPressed: () {
+              Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (_) => PlannerQuizHubScreen(
+                    user: widget.user,
+                    profile: widget.profile,
+                  ),
+                ),
+              );
+            },
+          ),
           IconButton(
             icon: const Icon(Icons.logout_rounded, color: Colors.redAccent),
             tooltip: 'Logout',
