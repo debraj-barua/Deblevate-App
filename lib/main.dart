@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:firebase_core/firebase_core.dart';
@@ -23,6 +24,8 @@ const List<String> adminEmails = [
 
 const MethodChannel nativeChannel =
     MethodChannel('com.deblevate.deblevate_app/native');
+
+final ValueNotifier<bool> tvCursorEnabledNotifier = ValueNotifier<bool>(true);
 
 bool isSystemAdminEmail(String? email) {
   if (email == null) return false;
@@ -116,6 +119,155 @@ Future<bool> openExternalUrl(String url) async {
   }
 }
 
+class TvCursorOverlay extends StatefulWidget {
+  final Widget child;
+  const TvCursorOverlay({super.key, required this.child});
+
+  @override
+  State<TvCursorOverlay> createState() => _TvCursorOverlayState();
+}
+
+class _TvCursorOverlayState extends State<TvCursorOverlay> {
+  final FocusNode _cursorFocusNode = FocusNode(debugLabel: 'tv_cursor_focus');
+  Offset? _pos;
+  bool _initialized = false;
+  static const double _step = 30.0;
+
+  @override
+  void dispose() {
+    _cursorFocusNode.dispose();
+    super.dispose();
+  }
+
+  void _ensurePos(Size size) {
+    if (!_initialized) {
+      _pos = Offset(size.width * 0.5, size.height * 0.5);
+      _initialized = true;
+    } else if (_pos != null) {
+      _pos = Offset(
+        _pos!.dx.clamp(0.0, size.width),
+        _pos!.dy.clamp(0.0, size.height),
+      );
+    }
+  }
+
+  void _dispatchTapAt(Offset point) {
+    final binding = GestureBinding.instance;
+    binding.handlePointerEvent(
+      PointerDownEvent(
+        position: point,
+        kind: PointerDeviceKind.mouse,
+        buttons: kPrimaryMouseButton,
+      ),
+    );
+    Future.delayed(const Duration(milliseconds: 60), () {
+      binding.handlePointerEvent(
+        PointerUpEvent(
+          position: point,
+          kind: PointerDeviceKind.mouse,
+        ),
+      );
+    });
+  }
+
+  KeyEventResult _handleKeyEvent(FocusNode node, KeyEvent event, Size size) {
+    if (!tvCursorEnabledNotifier.value) {
+      return KeyEventResult.ignored;
+    }
+    if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
+      return KeyEventResult.ignored;
+    }
+
+    _ensurePos(size);
+    final current = _pos ?? Offset(size.width * 0.5, size.height * 0.5);
+    final key = event.logicalKey;
+
+    if (key == LogicalKeyboardKey.arrowUp) {
+      setState(() {
+        _pos = Offset(current.dx, (current.dy - _step).clamp(0.0, size.height));
+      });
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.arrowDown) {
+      setState(() {
+        _pos = Offset(current.dx, (current.dy + _step).clamp(0.0, size.height));
+      });
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.arrowLeft) {
+      setState(() {
+        _pos = Offset((current.dx - _step).clamp(0.0, size.width), current.dy);
+      });
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.arrowRight) {
+      setState(() {
+        _pos = Offset((current.dx + _step).clamp(0.0, size.width), current.dy);
+      });
+      return KeyEventResult.handled;
+    }
+
+    if (key == LogicalKeyboardKey.select ||
+        key == LogicalKeyboardKey.enter ||
+        key == LogicalKeyboardKey.numpadEnter ||
+        key == LogicalKeyboardKey.gameButtonA) {
+      _dispatchTapAt(current);
+      return KeyEventResult.handled;
+    }
+
+    return KeyEventResult.ignored;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ValueListenableBuilder<bool>(
+      valueListenable: tvCursorEnabledNotifier,
+      builder: (context, enabled, child) {
+        final size = MediaQuery.sizeOf(context);
+        _ensurePos(size);
+        final pointerPos = _pos ?? Offset(size.width * 0.5, size.height * 0.5);
+
+        return Focus(
+          focusNode: _cursorFocusNode,
+          canRequestFocus: enabled,
+          onKeyEvent: (node, event) => _handleKeyEvent(node, event, size),
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              child!,
+              if (enabled)
+                Positioned(
+                  left: pointerPos.dx - 12,
+                  top: pointerPos.dy - 12,
+                  child: const IgnorePointer(
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        boxShadow: [
+                          BoxShadow(
+                            color: Color(0x9900C988),
+                            blurRadius: 10,
+                            spreadRadius: 1,
+                          ),
+                        ],
+                      ),
+                      child: Icon(
+                        Icons.navigation_rounded,
+                        size: 26,
+                        color: Color(0xFF00C988),
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        );
+      },
+      child: widget.child,
+    );
+  }
+}
+
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await Firebase.initializeApp();
@@ -148,6 +300,11 @@ class DeblevateApp extends StatelessWidget {
           surface: Color(0xFF12091E),
         ),
       ),
+      builder: (context, child) {
+        return TvCursorOverlay(
+          child: child ?? const SizedBox.shrink(),
+        );
+      },
       home: const AuthGate(),
     );
   }
@@ -986,6 +1143,21 @@ class _MainNavigationState extends State<MainNavigation> {
         ),
         centerTitle: true,
         actions: [
+          ValueListenableBuilder<bool>(
+            valueListenable: tvCursorEnabledNotifier,
+            builder: (context, cursorOn, _) {
+              return IconButton(
+                icon: Icon(
+                  Icons.mouse_rounded,
+                  color: cursorOn ? const Color(0xFF00C988) : Colors.white54,
+                ),
+                tooltip: cursorOn ? 'TV Cursor: ON' : 'TV Cursor: OFF',
+                onPressed: () {
+                  tvCursorEnabledNotifier.value = !cursorOn;
+                },
+              );
+            },
+          ),
           IconButton(
             icon: const Icon(Icons.logout_rounded, color: Colors.redAccent),
             tooltip: 'Logout',
