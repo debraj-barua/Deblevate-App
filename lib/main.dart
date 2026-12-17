@@ -30,6 +30,32 @@ bool isSystemAdminEmail(String? email) {
   return adminEmails.contains(email.trim().toLowerCase());
 }
 
+String extractYoutubeVideoId(String rawUrl) {
+  final url = rawUrl.trim();
+  if (url.isEmpty) return '';
+  if (RegExp(r'^[a-zA-Z0-9_-]{11}$').hasMatch(url)) return url;
+
+  final patterns = [
+    RegExp(r'youtu\.be/([a-zA-Z0-9_-]{11})'),
+    RegExp(r'youtube\.com/watch\?v=([a-zA-Z0-9_-]{11})'),
+    RegExp(r'youtube\.com/embed/([a-zA-Z0-9_-]{11})'),
+    RegExp(r'youtube\.com/shorts/([a-zA-Z0-9_-]{11})'),
+    RegExp(r'youtube\.com/live/([a-zA-Z0-9_-]{11})'),
+  ];
+  for (final p in patterns) {
+    final m = p.firstMatch(url);
+    if (m != null && m.group(1) != null) {
+      return m.group(1)!;
+    }
+  }
+  final uri = Uri.tryParse(url);
+  final vParam = uri?.queryParameters['v'];
+  if (vParam != null && RegExp(r'^[a-zA-Z0-9_-]{11}$').hasMatch(vParam)) {
+    return vParam;
+  }
+  return '';
+}
+
 Future<void> downloadPdfDirectly(
     BuildContext context, String title, String rawUrl) async {
   final url = rawUrl.trim();
@@ -399,6 +425,9 @@ class AccessLockedScreen extends StatefulWidget {
 }
 
 class _AccessLockedScreenState extends State<AccessLockedScreen> {
+  static const String _policyNotice =
+      'আপনি যদি অ্যাডমিনের মনঃপুত হন তবেই অ্যাক্সেপ্টেড হবেন, নতুবা টেলিগ্রাম বটের মাধ্যমে যোগাযোগ করুন।';
+
   bool _sending = false;
   String? _statusMsg;
   bool _isError = false;
@@ -471,8 +500,7 @@ class _AccessLockedScreenState extends State<AccessLockedScreen> {
         setState(() {
           _sending = false;
           _isError = false;
-          _statusMsg =
-              '✅ রিকোয়েস্ট পাঠানো হয়েছে! বটের মাধ্যমে রিপ্লাই এলে নিচে দেখা যাবে এবং অ্যাপ্রুভ করলেই অ্যাপ খুলে যাবে।';
+          _statusMsg = _policyNotice;
         });
       }
     } catch (e) {
@@ -553,10 +581,13 @@ class _AccessLockedScreenState extends State<AccessLockedScreen> {
                 ),
                 const SizedBox(height: 14),
                 const Text(
-                  'অ্যাপের সকল প্রিমিয়াম ক্লাস ও PDF আনলক করতে নিচের "Request Access" বাটনে চাপুন। বটের মাধ্যমে রিপ্লাই এলে নিচে দেখা যাবে এবং অ্যাপ্রুভ করলেই অ্যাপ খুলে যাবে।',
+                  _policyNotice,
                   textAlign: TextAlign.center,
                   style: TextStyle(
-                      color: Colors.white70, fontSize: 13, height: 1.45),
+                      color: Color(0xFFFBBF24),
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                      height: 1.45),
                 ),
                 const SizedBox(height: 24),
                 SizedBox(
@@ -984,7 +1015,10 @@ class _MainNavigationState extends State<MainNavigation> {
           ),
         ],
       ),
-      body: pages[_selectedIndex],
+      body: IndexedStack(
+        index: _selectedIndex,
+        children: pages,
+      ),
       bottomNavigationBar: NavigationBar(
         backgroundColor: const Color(0xFF12091E),
         indicatorColor: const Color(0x3300C988),
