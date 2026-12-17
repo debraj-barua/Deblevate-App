@@ -8,7 +8,6 @@ import 'package:google_sign_in/google_sign_in.dart';
 import 'package:http/http.dart' as http;
 import 'course_data.dart';
 import 'tabs.dart';
-import 'planner_quiz.dart';
 import 'updater.dart';
 
 typedef DynamicMap = Map<String, dynamic>;
@@ -321,7 +320,7 @@ class _SignInScreenState extends State<SignInScreen> {
       await FirebaseAuth.instance.signInWithCredential(credential);
     } catch (e) {
       if (mounted) {
-        setState(() => _error = 'সাইন-ইন করতে সমস্যা হয়েছে: $e');
+        setState(() => _error = 'সাইন-ইন করতে সমস্যা হয়েছে: $e');
       }
     } finally {
       if (mounted) setState(() => _loading = false);
@@ -465,7 +464,7 @@ class _AccessLockedScreenState extends State<AccessLockedScreen> {
       });
 
       if (_tgBotToken.isEmpty) {
-        throw Exception('GitHub Secret-এ TG_BOT_TOKEN সেট করা হয়নি।');
+        throw Exception('GitHub Secret-এ TG_BOT_TOKEN সেট করা হয়নি।');
       }
 
       final safeName = _escapeHtml(name);
@@ -508,7 +507,7 @@ class _AccessLockedScreenState extends State<AccessLockedScreen> {
         setState(() {
           _sending = false;
           _isError = true;
-          _statusMsg = 'সমস্যা হয়েছে: $e';
+          _statusMsg = 'সমস্যা হয়েছে: $e';
         });
       }
     }
@@ -988,22 +987,6 @@ class _MainNavigationState extends State<MainNavigation> {
         centerTitle: true,
         actions: [
           IconButton(
-            icon: const Icon(Icons.emoji_events_rounded,
-                color: Color(0xFFC084FC)),
-            tooltip: 'Planner & Quiz',
-            onPressed: () {
-              Navigator.push(
-                context,
-                MaterialPageRoute(
-                  builder: (_) => PlannerQuizHubScreen(
-                    user: widget.user,
-                    profile: widget.profile,
-                  ),
-                ),
-              );
-            },
-          ),
-          IconButton(
             icon: const Icon(Icons.logout_rounded, color: Colors.redAccent),
             tooltip: 'Logout',
             onPressed: () async {
@@ -1038,4 +1021,3 @@ class _MainNavigationState extends State<MainNavigation> {
     );
   }
 }
-// === END OF MAIN.DART ===
